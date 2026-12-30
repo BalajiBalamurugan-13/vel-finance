@@ -194,32 +194,137 @@ def get_customer_balance(customer_id: int):
     "transactions": transactions
 }
 
+def _get_excluded_historical_context(selected_date: str) -> dict:
+    """
+    Identify exact unresolved historical entries excluded by the active cash checkpoint
+    on `selected_date` without hardcoding IDs/amounts, without ever guessing among
+    ambiguous candidates, and without hiding genuine new entries.
+
+    - Cashbook IDs come strictly from `checkpoint["unresolved_excluded_cashbook_ids"]`.
+    - For expense detail matching:
+        1. Prefer exact linkage (`expense_id` or numeric `reference_id` matching `expenses.id`).
+        2. For legacy unlinked expense rows, exclude ONLY when there is a single unique
+           pre-checkpoint candidate (`created_at[:10] <= checkpoint_date`) with matching
+           `(date, amount)`. If 0 or >1 candidates match, do NOT guess; flag
+           `expense_detail_ambiguous=True` while leaving cash totals unchanged.
+    - For loan/purchase detail matching: exclude only when matched by exact `reference_id`
+      AND no non-excluded `loan`/`purchase` cashbook row exists for that same customer on
+      `selected_date`.
+    """
+    empty = {
+        "excluded_cb_ids": set(),
+        "excluded_expense_ids": set(),
+        "excluded_loan_refs": set(),
+        "expense_detail_ambiguous": False,
+        "expense_detail_warning": None,
+    }
+    checkpoint = get_cash_checkpoint()
+    if not checkpoint:
+        return empty
+
+    cp_date = str(checkpoint.get("checkpoint_date") or "")[:10]
+    if not cp_date or selected_date < cp_date:
+        return empty
+
+    excluded_cb_ids = {int(x) for x in (checkpoint.get("unresolved_excluded_cashbook_ids") or [])}
+    if not excluded_cb_ids:
+        return empty
+
+    cb_rows = get_cached_cashbook(supabase)
+    exp_rows = get_cached_expenses(supabase)
+    exp_by_id = {e.get("id"): e for e in exp_rows if e.get("id") is not None}
+
+    unlinked_exp_targets = []
+    excluded_expense_ids = set()
+    excluded_loan_refs_raw = set()
+    active_loan_refs_on_date = set()
+
+    for r in cb_rows:
+        rdate = str(r.get("date") or "")[:10]
+        if rdate != selected_date:
+            continue
+        src = r.get("source")
+        is_excluded = r.get("id") in excluded_cb_ids
+
+        if src in ("loan", "purchase") and r.get("reference_id"):
+            ref = str(r.get("reference_id"))
+            if is_excluded:
+                excluded_loan_refs_raw.add(ref)
+            else:
+                active_loan_refs_on_date.add(ref)
+        elif src == "expense" and is_excluded:
+            linked_id = r.get("expense_id")
+            if linked_id is None and str(r.get("reference_id") or "").isdigit():
+                linked_id = int(r["reference_id"])
+            if linked_id is not None and linked_id in exp_by_id:
+                excluded_expense_ids.add(linked_id)
+            else:
+                unlinked_exp_targets.append(int(r.get("amount") or 0))
+
+    # Do NOT hide a customer's genuine new loan/purchase if one exists on the same date
+    excluded_loan_refs = excluded_loan_refs_raw - active_loan_refs_on_date
+
+    expense_detail_ambiguous = False
+    expense_detail_warning = None
+    if unlinked_exp_targets:
+        pre_cp_candidates = [
+            e for e in exp_rows
+            if e.get("id") not in excluded_expense_ids
+            and str(e.get("date") or "")[:10] == selected_date
+            and (not e.get("created_at") or str(e.get("created_at"))[:10] <= cp_date)
+        ]
+        # Group targets by amount to detect ambiguity strictly without guessing oldest
+        from collections import Counter
+        target_counts = Counter(unlinked_exp_targets)
+        for target_amt, needed in target_counts.items():
+            matching = [
+                e for e in pre_cp_candidates
+                if int(e.get("amount") or 0) == target_amt
+            ]
+            if len(matching) == needed:
+                for e in matching:
+                    excluded_expense_ids.add(e.get("id"))
+            else:
+                expense_detail_ambiguous = True
+                expense_detail_warning = (
+                    "One or more legacy expense detail rows could not be uniquely matched; "
+                    "cash totals are unaffected."
+                )
+
+    return {
+        "excluded_cb_ids": excluded_cb_ids,
+        "excluded_expense_ids": excluded_expense_ids,
+        "excluded_loan_refs": excluded_loan_refs,
+        "expense_detail_ambiguous": expense_detail_ambiguous,
+        "expense_detail_warning": expense_detail_warning,
+    }
+
+
 @router.get("/daily-summary")
 def get_daily_summary(selected_date: Optional[str] = None):
     today = resolve_date_str(selected_date)
 
     try:
-        total_collected = sum(
-            (t.get("amount_paid", 0) or 0)
-            for t in get_cached_transactions(supabase)
-            if str(t.get("payment_date") or "")[:10] == today
-        )
-        total_expense = sum(
-            (e.get("amount", 0) or 0)
-            for e in get_cached_expenses(supabase)
-            if str(e.get("date") or "")[:10] == today
-        )
+        # Derive cash KPIs directly from checkpoint-aware cash flow (never guessed matches)
+        flow = calculate_cash_flow(today)
+        total_collected = int(flow.get("collections") or 0)
+        total_expense = int(flow.get("expenses") or 0)
         return {
             "date": today,
             "total_collected": total_collected,
             "total_expense": total_expense,
             "net_amount": total_collected - total_expense,
+            "net_cash_movement": int(flow.get("net_cash_movement") or 0),
         }
 
-    except Exception as e:
-        return {
-            "error": str(e)
-        }
+    except HTTPException:
+        raise
+    except (httpx.HTTPError, ConnectionResetError, TimeoutError) as e:
+        print(f"[daily_summary] Transient upstream error: {type(e).__name__}: {e}")
+        raise HTTPException(
+            status_code=503,
+            detail="Daily summary is temporarily unavailable. Please retry.",
+        )
 
 
 def get_collections_by_date(selected_date: str):
@@ -247,13 +352,21 @@ def get_collections_by_date(selected_date: str):
 
         return collections
 
-    except Exception as e:
-        return {"error": str(e)}
+    except HTTPException:
+        raise
+    except (httpx.HTTPError, ConnectionResetError, TimeoutError) as e:
+        print(f"[collections_by_date] Transient upstream error: {type(e).__name__}: {e}")
+        raise HTTPException(
+            status_code=503,
+            detail="Collections are temporarily unavailable. Please retry.",
+        )
 
 
 @router.get("/summary-by-date/{selected_date}")
 def summary_by_date(selected_date: str):
     try:
+        ctx = _get_excluded_historical_context(selected_date)
+        flow = calculate_cash_flow(selected_date)
         transactions = get_collections_by_date(selected_date)
         total_collection = sum(
             t.get("amount", 0)
@@ -269,37 +382,44 @@ def summary_by_date(selected_date: str):
             }
             for item in get_cached_expenses(supabase)
             if str(item.get("date") or "")[:10] == selected_date
+            and item.get("id") not in ctx["excluded_expense_ids"]
         ]
-        total_expense = sum((e.get("amount", 0) or 0) for e in expenses)
+        # Authoritative cash KPI from checkpoint-aware cash flow (not guessed detail sums)
+        total_expense = int(flow.get("expenses") or 0)
+        cb_collection_total = int(flow.get("collections") or 0)
 
-        # Read-only cashbook collection total for transparent comparison on this date
-        cb_collection_total = sum(
-            int(r.get("amount") or 0)
-            for r in get_cached_cashbook(supabase)
-            if r.get("source") == "collection"
-            and r.get("type") == "credit"
-            and str(r.get("date") or "")[:10] == selected_date
-        )
-
-        return {
+        result = {
             "date": selected_date,
             "collection": total_collection,
             "cashbook_collection": cb_collection_total,
             "collection_ledger_diff": cb_collection_total - total_collection,
             "expense": total_expense,
             "net": total_collection - total_expense,
+            "net_cash_movement": int(flow.get("net_cash_movement") or 0),
             "transactions": transactions,
-            "expenses": expenses
+            "expenses": expenses,
         }
+        if ctx["expense_detail_ambiguous"]:
+            result["expense_detail_ambiguous"] = True
+            result["expense_detail_warning"] = ctx["expense_detail_warning"]
+        return result
 
-    except Exception as e:
-        return {"error": str(e)}
+    except HTTPException:
+        raise
+    except (httpx.HTTPError, ConnectionResetError, TimeoutError) as e:
+        print(f"[summary_by_date] Transient upstream error: {type(e).__name__}: {e}")
+        raise HTTPException(
+            status_code=503,
+            detail="History summary is temporarily unavailable. Please retry.",
+        )
 
 @router.get("/daily-sheet/{selected_date}")
 def get_daily_sheet(selected_date: str):
     try:
         cur_date_obj = datetime.strptime(selected_date, "%Y-%m-%d")
         yesterday_date = (cur_date_obj - timedelta(days=1)).strftime("%Y-%m-%d")
+        today_ist_str = get_ist_today_str()
+        is_historical_view = selected_date < today_ist_str
 
         # 1. Fetch places ordered by priority (copy dicts before enriching)
         sessions = get_place_sessions()
@@ -312,26 +432,38 @@ def get_daily_sheet(selected_date: str):
         all_customers = get_cached_customers(supabase)
         all_txns = get_cached_transactions(supabase)
 
-        paid_map = {}
+        as_of_paid_map = {}
+        current_paid_map = {}
         today_paid_map = {}
-        today_tx_id_map = {}
+        today_receipts_map = {}
         yesterday_paid_map = {}
         last_payment_map = {}
 
         for t in all_txns:
             cid = t.get("customer_id")
-            amt = t.get("amount_paid", 0) or 0
-            pdate = t.get("payment_date")
+            amt = int(t.get("amount_paid", 0) or 0)
+            pdate = str(t.get("payment_date") or "")[:10]
             tid = t.get("id")
 
             if cid is None:
                 continue
 
-            paid_map[cid] = paid_map.get(cid, 0) + amt
+            # Current payable balance uses receipts dated through IST today
+            if not pdate or pdate <= today_ist_str:
+                current_paid_map[cid] = current_paid_map.get(cid, 0) + amt
+
+            # Historical balance & eligibility use receipts strictly through selected_date
+            if pdate and pdate <= selected_date:
+                as_of_paid_map[cid] = as_of_paid_map.get(cid, 0) + amt
 
             if pdate == selected_date:
                 today_paid_map[cid] = today_paid_map.get(cid, 0) + amt
-                today_tx_id_map[cid] = tid
+                today_receipts_map.setdefault(cid, []).append({
+                    "id": tid,
+                    "amount_paid": amt,
+                    "payment_date": pdate,
+                    "created_at": t.get("created_at"),
+                })
 
             if pdate == yesterday_date:
                 yesterday_paid_map[cid] = yesterday_paid_map.get(cid, 0) + amt
@@ -349,21 +481,26 @@ def get_daily_sheet(selected_date: str):
         collected_count = 0
         total_expected_daily = 0
 
-        for c in all_customers:
+        for raw_c in all_customers:
+            c = dict(raw_c)
             cid = c.get("customer_id")
             today_paid = today_paid_map.get(cid, 0)
-            today_tx_id = today_tx_id_map.get(cid)
+            receipts = sorted(
+                today_receipts_map.get(cid, []),
+                key=lambda r: int(r.get("id") or 0),
+            )
             is_closed = cid in closed_ids
 
-            # Closed customers: omit unless they paid on selected_date
-            if is_closed and today_paid == 0:
+            # On current/future view, omit genuinely closed loans unless they paid on selected_date.
+            # On historical view, preserve loans that still owed money as of selected_date and flag them.
+            if not is_historical_view and is_closed and today_paid == 0:
                 continue
 
             if not c.get("loan_given", True) and today_paid == 0:
                 continue
 
-            # Must be disbursed before selected_date (repayment begins D+1) unless paid today
-            loan_date = c.get("loan_date")
+            # Must be disbursed before selected_date (repayment begins D+1) unless paid on selected_date
+            loan_date = str(c.get("loan_date") or "")[:10]
             if loan_date and loan_date >= selected_date and today_paid == 0:
                 continue
 
@@ -372,33 +509,55 @@ def get_daily_sheet(selected_date: str):
             c["place_priority"] = place_info.get("priority") if place_info.get("priority") is not None else 999
             c["place_session"] = sessions.get(str(c.get("place_id")), "morning")
 
-            loan_amount = c.get("loan_amount") or 0
-            total_paid = paid_map.get(cid, 0)
-            balance = loan_amount - total_paid
+            loan_amount = int(c.get("loan_amount") or 0)
+            as_of_paid = as_of_paid_map.get(cid, 0)
+            as_of_balance = loan_amount - as_of_paid
+            current_paid = current_paid_map.get(cid, 0)
+            current_balance = max(0, loan_amount - current_paid)
 
             yesterday_paid = yesterday_paid_map.get(cid, 0)
             last_prior = last_payment_map.get(cid)
 
-            # Include if balance > 0 OR they paid today (e.g. loan finished today)
-            if balance <= 0 and today_paid == 0:
+            # Eligibility as of selected_date: include if as-of balance > 0 OR paid on selected_date
+            if as_of_balance <= 0 and today_paid == 0:
                 continue
 
             daily_installment = calculate_dl_daily_installment(loan_amount) if c.get("type") == "DL" else 0
+            # Remaining obligation immediately BEFORE selected_date's receipts (so a final ₹40
+            # payment keeps that day's expected at ₹40 and received at ₹40, not expected ₹0).
+            opening_balance_for_date = max(0, loan_amount - (as_of_paid - today_paid))
+            if c.get("type") == "DL":
+                # Cap DL suggested payment at actual remaining payable balance
+                suggested_amount = min(daily_installment, current_balance) if current_balance > 0 else 0
+                expected_for_date = min(daily_installment, opening_balance_for_date)
+            else:
+                # Preserve manual payment input for Furniture (never default to full balance)
+                suggested_amount = None
+                expected_for_date = 0
+            historical_closed_flag = bool(is_historical_view and is_closed and as_of_balance > 0)
+            pre_loan_payment_flag = bool(loan_date and today_paid > 0 and selected_date < loan_date)
 
-            c["balance"] = balance
-            c["total_paid"] = total_paid
+            c["balance"] = as_of_balance
+            c["as_of_balance"] = as_of_balance
+            c["current_balance"] = current_balance
+            c["total_paid"] = as_of_paid
+            c["current_total_paid"] = current_paid
             c["daily_installment"] = daily_installment
+            c["suggested_amount"] = suggested_amount
             c["today_paid"] = today_paid
-            c["today_tx_id"] = today_tx_id
+            c["today_tx_id"] = receipts[0]["id"] if len(receipts) == 1 else None
+            c["today_receipts"] = receipts
             c["yesterday_paid"] = yesterday_paid
             c["last_payment_date"] = last_prior["date"] if last_prior else None
             c["last_payment_amount"] = last_prior["amount"] if last_prior else None
             c["is_closed"] = is_closed
+            c["historical_closed_flag"] = historical_closed_flag
+            c["pre_loan_payment_flag"] = pre_loan_payment_flag
 
             if today_paid > 0:
                 collected_count += 1
                 total_collected += today_paid
-            total_expected_daily += daily_installment
+            total_expected_daily += expected_for_date
 
             active_sheet_customers.append(c)
 
@@ -413,14 +572,18 @@ def get_daily_sheet(selected_date: str):
 
         return {
             "date": selected_date,
+            "today_ist": today_ist_str,
+            "is_historical_view": is_historical_view,
             "yesterday_date": yesterday_date,
             "places": places,
+            "places_count": len(places),
             "customers": active_sheet_customers,
             "summary": {
                 "total_customers": len(active_sheet_customers),
                 "collected_count": collected_count,
                 "total_collected": total_collected,
-                "total_expected_daily": total_expected_daily
+                "total_expected_daily": total_expected_daily,
+                "places_count": len(places),
             }
         }
     except HTTPException:
@@ -535,17 +698,24 @@ def get_not_paid_logic(selected_date: Optional[str] = None):
 
 def get_loans_by_date_logic(selected_date: str):
     try:
+        ctx = _get_excluded_historical_context(selected_date)
+        excluded_cb_ids = ctx["excluded_cb_ids"]
+        excluded_loan_refs = ctx["excluded_loan_refs"]
         all_customers = get_cached_customers(supabase)
         cust_by_id = {c["customer_id"]: c for c in all_customers if c.get("customer_id") is not None}
 
         customers = {
             c["customer_id"]: dict(c)
             for c in all_customers
-            if str(c.get("loan_date") or "")[:10] == selected_date and c.get("loan_given", False)
+            if str(c.get("loan_date") or "")[:10] == selected_date
+            and c.get("loan_given", False)
+            and str(c.get("customer_id")) not in excluded_loan_refs
         }
 
         cb_map = {}
         for entry in get_cached_cashbook(supabase):
+            if entry.get("id") in excluded_cb_ids:
+                continue
             if entry.get("source") not in ("loan", "purchase"):
                 continue
             entry_date = str(entry.get("date") or "")[:10]
@@ -581,15 +751,14 @@ def get_loans_by_date_logic(selected_date: str):
             "total_cash_deducted": total_cash_deducted,
             "loans": loans_list
         }
-    except Exception as e:
-        return {
-            "error": str(e),
-            "date": selected_date,
-            "count": 0,
-            "total_loan_amount": 0,
-            "total_cash_deducted": 0,
-            "loans": []
-        }
+    except HTTPException:
+        raise
+    except (httpx.HTTPError, ConnectionResetError, TimeoutError) as e:
+        print(f"[loans_by_date] Transient upstream error: {type(e).__name__}: {e}")
+        raise HTTPException(
+            status_code=503,
+            detail="Loans list is temporarily unavailable. Please retry.",
+        )
 
 
 def get_gaps_logic():
@@ -650,29 +819,38 @@ def get_gaps_logic():
 def get_dashboard(date: Optional[str] = Query(None)):
     target_date = resolve_date_str(date)
 
+    ctx = _get_excluded_historical_context(target_date)
     today_collections = get_collections_by_date(target_date)
     today_expenses = get_today_expenses(target_date)
     cash = get_cash_balance(target_date)
+    flow = calculate_cash_flow(target_date)
     not_paid = get_not_paid_logic(target_date)
     today_loans = get_loans_by_date_logic(target_date)
 
-    calc_collected = sum(c.get("amount", 0) or 0 for c in today_collections) if isinstance(today_collections, list) else 0
-    calc_expense = sum(e.get("amount", 0) or 0 for e in today_expenses) if isinstance(today_expenses, list) else 0
+    # Derive cash KPIs directly from checkpoint-aware cash flow (never guessed detail matches)
+    flow_collected = int(flow.get("collections") or 0)
+    flow_expense = int(flow.get("expenses") or 0)
     summary = {
         "date": target_date,
-        "total_collected": calc_collected,
-        "total_expense": calc_expense,
-        "net_amount": calc_collected - calc_expense,
+        "total_collected": flow_collected,
+        "total_expense": flow_expense,
+        "net_amount": flow_collected - flow_expense,
+        "net_cash_movement": int(flow.get("net_cash_movement") or 0),
     }
 
-    return {
+    payload = {
         "summary": summary,
         "cash": cash,
+        "cash_flow": flow,
         "not_paid": not_paid,
         "today_collections": today_collections,
         "today_expenses": today_expenses,
         "today_loans": today_loans,
     }
+    if ctx["expense_detail_ambiguous"]:
+        payload["expense_detail_ambiguous"] = True
+        payload["expense_detail_warning"] = ctx["expense_detail_warning"]
+    return payload
 
 
 @router.get("/outstanding-by-type")
@@ -2206,6 +2384,7 @@ def compute_cash_flow_from_rows(
         "purchases": purchases,
         "loans": loans,
         "expenses": expenses,
+        "net_cash_movement": closing_cash - opening_cash,
         "closing_cash": closing_cash,
         "reconciliation_adjustment": reconciliation_adjustment,
     }
@@ -2265,6 +2444,8 @@ def expected_profit():
 def get_today_expenses(selected_date: Optional[str] = None):
     today = resolve_date_str(selected_date)
     try:
+        ctx = _get_excluded_historical_context(today)
+        excluded_expense_ids = ctx["excluded_expense_ids"]
         rows = [
             {
                 "id": e.get("id"),
@@ -2274,11 +2455,18 @@ def get_today_expenses(selected_date: Optional[str] = None):
             }
             for e in get_cached_expenses(supabase)
             if str(e.get("date") or "")[:10] == today
+            and e.get("id") not in excluded_expense_ids
         ]
         rows.sort(key=lambda e: str(e.get("created_at") or ""), reverse=True)
         return rows
-    except Exception as e:
-        return {"error": str(e)}
+    except HTTPException:
+        raise
+    except (httpx.HTTPError, ConnectionResetError, TimeoutError) as e:
+        print(f"[today_expenses] Transient upstream error: {type(e).__name__}: {e}")
+        raise HTTPException(
+            status_code=503,
+            detail="Expenses are temporarily unavailable. Please retry.",
+        )
 
 @router.get("/business-summary")
 def business_summary():

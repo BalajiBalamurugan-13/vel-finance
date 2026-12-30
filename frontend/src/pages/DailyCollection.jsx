@@ -50,12 +50,20 @@ export default function DailyCollection() {
   // Customer Drawer State
   const [selectedCustomer, setSelectedCustomer] = useState(null);
   const [customerDetails, setCustomerDetails] = useState(null);
+  // Exact Undo Receipt Picker Modal State (for customers with multiple receipts on selectedDate)
+  const [undoPickerCustomer, setUndoPickerCustomer] = useState(null);
 
   const inputRefs = useRef({});
   const pendingOpKeysRef = useRef({});
   const sheetRequestIdRef = useRef(0);
   const lastLoadedDateRef = useRef(null);
   const hasLoadedRef = useRef(false);
+  const selectedDateRef = useRef(selectedDate);
+  const undoLookupIdRef = useRef(0);
+
+  useEffect(() => {
+    selectedDateRef.current = selectedDate;
+  }, [selectedDate]);
 
   // Fetch sheet data on date change (prevents stale out-of-order responses & cross-date input leaks)
   const loadSheet = useCallback(async (dateToFetch, forceRefresh = false) => {
@@ -66,6 +74,7 @@ export default function DailyCollection() {
     if (dateChanged) {
       hasLoadedRef.current = false;
       setHasLoaded(false);
+      setUndoPickerCustomer(null);
       setSheetData(EMPTY_SHEET);
       setVerifiedAt(null);
     }
@@ -85,11 +94,11 @@ export default function DailyCollection() {
       setHasLoaded(true);
       setSheetData(data);
       setVerifiedAt(getCacheMeta(`daily-sheet:${targetDate}`)?.verifiedAt || new Date().toISOString());
-      // Pre-fill input amounts with daily_installment for unpaid customers
+      // Pre-fill ONLY DL loans with capped suggested_amount; keep Furniture strictly manual
       const initial = {};
       (data.customers || []).forEach((c) => {
-        if (!c.today_paid && c.daily_installment > 0) {
-          initial[c.customer_id] = String(c.daily_installment);
+        if (c.type === "DL" && !c.today_paid && Number(c.suggested_amount) > 0) {
+          initial[c.customer_id] = String(c.suggested_amount);
         }
       });
       setInputAmounts((prev) => (dateChanged ? initial : { ...initial, ...prev }));
@@ -139,11 +148,21 @@ export default function DailyCollection() {
     }
   }
 
-  // Handle single collection payment (no optimistic state change before server confirms)
+  // Guard writes during loading, refresh, date switch, or failed fetch
+  const isDateMismatch = Boolean(sheetData.date && sheetData.date !== selectedDate);
+  const actionsDisabled = loading || refreshing || Boolean(loadError) || !hasLoaded || isDateMismatch;
+
+  // Handle single collection payment (no optimistic state change; reloads authoritative backend state)
   async function handleCollect(customer, customAmount = null) {
     if (submittingCid === customer.customer_id) return;
-    if (loadError || !hasLoaded) {
+    if (actionsDisabled) {
       toast.warning(t("daily_collection.writes_paused", "Refresh data before recording or undoing payments."));
+      return;
+    }
+    const curPayable =
+      customer.current_balance !== undefined ? Number(customer.current_balance) : Number(customer.balance || 0);
+    if (curPayable <= 0) {
+      toast.warning(t("daily_collection.already_settled", "Already settled"));
       return;
     }
 
@@ -174,38 +193,17 @@ export default function DailyCollection() {
       if (!insertedTx?.id) {
         throw new Error("Server did not confirm payment transaction ID.");
       }
-      const realTxId = insertedTx.id;
-      const serverBalance = insertedTx.balance;
 
       toast.success(`₹${amt} ${t("daily_collection.paid_badge")}`);
 
-      // Update local sheet strictly from confirmed server response
-      setSheetData((prev) => {
-        const updatedCusts = prev.customers.map((c) => {
-          if (c.customer_id === customer.customer_id) {
-            return {
-              ...c,
-              today_paid: (c.today_paid || 0) + amt,
-              today_tx_id: realTxId,
-              balance: serverBalance !== undefined ? serverBalance : Math.max(0, c.balance - amt),
-            };
-          }
-          return c;
-        });
-
-        const newCollectedCount = updatedCusts.filter((c) => (c.today_paid || 0) > 0).length;
-        const newTotalCollected = updatedCusts.reduce((sum, c) => sum + (c.today_paid || 0), 0);
-
-        return {
-          ...prev,
-          customers: updatedCusts,
-          summary: {
-            ...prev.summary,
-            collected_count: newCollectedCount,
-            total_collected: newTotalCollected,
-          },
-        };
+      // Clear this customer's manual input and perform authoritative forced refresh
+      // so as-of/current balances, receipts list, counts, and capped suggestions stay consistent.
+      setInputAmounts((prev) => {
+        const next = { ...prev };
+        delete next[customer.customer_id];
+        return next;
       });
+      await loadSheet(selectedDate, true);
 
       // Auto-focus next unpaid customer input
       setTimeout(() => {
@@ -235,49 +233,34 @@ export default function DailyCollection() {
     }
   }
 
-  // Undo / Delete payment
-  async function handleUndo(customer) {
-    if (loadError || !hasLoaded) {
+  // Undo / Delete a single exact receipt (never guesses or sums multiple receipts)
+  async function executeUndoReceipt(customer, receipt, expectedDate = selectedDate) {
+    if (!receipt?.id) return;
+    if (actionsDisabled || selectedDateRef.current !== expectedDate) {
       toast.warning(t("daily_collection.writes_paused", "Refresh data before recording or undoing payments."));
       return;
     }
-    if (!window.confirm(`${customer.name} - ₹${customer.today_paid} ${t("daily_collection.undo")}?`)) {
+    const receiptDate = String(receipt.payment_date || expectedDate).slice(0, 10);
+    if (receiptDate !== selectedDateRef.current) {
+      toast.warning(t("daily_collection.writes_paused", "Refresh data before recording or undoing payments."));
       return;
     }
+    const confirmed = window.confirm(
+      `${customer.name}\n${t("daily_collection.receipt_label", "Receipt")} #${receipt.id} · ${receiptDate} · ₹${receipt.amount_paid}\n${t("daily_collection.undo_confirm_single", "Undo this receipt?")}`
+    );
+    if (!confirmed || selectedDateRef.current !== expectedDate) return;
 
     setSubmittingCid(customer.customer_id);
     try {
-      let txIdToDelete = customer.today_tx_id;
-
-      // Fallback: If transaction ID is missing or not a database integer, lookup today's transaction
-      if (!txIdToDelete || typeof txIdToDelete !== "number" || txIdToDelete > 100000000000) {
-        try {
-          const freshDetails = await getCustomerDetails(customer.customer_id);
-          const todayTxn = (freshDetails?.transactions || []).find(
-            (t) => t.payment_date === selectedDate
-          );
-          if (todayTxn?.id) {
-            txIdToDelete = todayTxn.id;
-          }
-        } catch (lookupErr) {
-          console.warn("Could not lookup transaction by customer:", lookupErr);
-        }
-      }
-
-      if (!txIdToDelete) {
-        toast.error("Could not find transaction to undo. Reloading...");
-        await loadSheet(selectedDate);
-        return;
-      }
-
-      const undoSlot = `undo_${txIdToDelete}`;
-      const undoKey = getOrCreateOperationKey(pendingOpKeysRef, undoSlot, String(txIdToDelete), undoSlot);
-      await deletePayment(txIdToDelete, undoKey);
+      const undoSlot = `undo_${receipt.id}`;
+      const undoKey = getOrCreateOperationKey(pendingOpKeysRef, undoSlot, String(receipt.id), undoSlot);
+      await deletePayment(receipt.id, undoKey);
       clearOperationKey(pendingOpKeysRef, undoSlot);
-      toast.info(t("daily_collection.undo") + " " + t("common.success"));
+      setUndoPickerCustomer(null);
+      toast.info(`${t("daily_collection.receipt_label", "Receipt")} #${receipt.id} (₹${receipt.amount_paid}) ${t("daily_collection.undo")}`);
 
-      // Refresh sheet to ensure balances and cashbook are perfectly sync'd
-      await loadSheet(selectedDate, true);
+      // Authoritative forced refresh after reversal
+      await loadSheet(expectedDate, true);
     } catch (err) {
       console.error("Failed to undo payment:", err);
       const msg = err?.response?.data?.detail || err?.response?.data?.error || t("common.error");
@@ -285,6 +268,57 @@ export default function DailyCollection() {
     } finally {
       setSubmittingCid(null);
     }
+  }
+
+  async function handleUndo(customer) {
+    if (actionsDisabled) {
+      toast.warning(t("daily_collection.writes_paused", "Refresh data before recording or undoing payments."));
+      return;
+    }
+
+    const lookupDate = selectedDate;
+    const lookupId = ++undoLookupIdRef.current;
+
+    // ALWAYS fetch fresh authoritative receipts before Undo (catches multiple receipts,
+    // date switches, and another device's latest payment/reversal).
+    let receipts;
+    try {
+      const freshDetails = await getCustomerDetails(customer.customer_id, { forceRefresh: true });
+      // Abort silently if selectedDate changed or a newer Undo lookup started during await
+      if (selectedDateRef.current !== lookupDate || undoLookupIdRef.current !== lookupId) {
+        return;
+      }
+      receipts = (freshDetails?.transactions || [])
+        .filter((tx) => String(tx.payment_date || "").slice(0, 10) === lookupDate)
+        .map((tx) => ({
+          id: tx.id,
+          amount_paid: tx.amount_paid,
+          payment_date: String(tx.payment_date || lookupDate).slice(0, 10),
+          created_at: tx.created_at,
+        }))
+        .sort((a, b) => Number(a.id || 0) - Number(b.id || 0));
+    } catch (lookupErr) {
+      if (selectedDateRef.current !== lookupDate || undoLookupIdRef.current !== lookupId) {
+        return;
+      }
+      console.error("Could not verify fresh receipts for Undo:", lookupErr);
+      toast.error(t("daily_collection.undo_lookup_failed", "Could not verify fresh receipts. Please retry."));
+      return;
+    }
+
+    if (receipts.length === 0) {
+      toast.error("No receipts remain on this date. Refreshing...");
+      await loadSheet(lookupDate, true);
+      return;
+    }
+
+    if (receipts.length === 1) {
+      await executeUndoReceipt(customer, receipts[0], lookupDate);
+      return;
+    }
+
+    // Multiple same-day receipts: always let user pick exact receipt (never sum or guess!)
+    setUndoPickerCustomer({ ...customer, today_receipts: receipts, lookupDate });
   }
 
   // Handle Session Change
@@ -573,14 +607,14 @@ export default function DailyCollection() {
               onClick={() => setDateOffset(-1)}
               className="min-h-[44px] px-3 rounded-[11px] bg-[#223347] hover:bg-[#2D3A4A] border border-[#40516A] text-[#C1CCDC] text-xs font-semibold transition cursor-pointer whitespace-nowrap"
             >
-              நேற்று
+              {t("daily_collection.yesterday_btn", "Yesterday")}
             </button>
             <button
               type="button"
               onClick={() => setDateOffset(0)}
               className="min-h-[44px] px-3 rounded-[11px] bg-[#2D3A4A] hover:bg-[#31465E] border border-[#635C40] text-[#F0C979] text-xs font-bold transition cursor-pointer whitespace-nowrap"
             >
-              இன்று
+              {t("daily_collection.today_btn", "Today")}
             </button>
           </div>
         </div>
@@ -738,6 +772,16 @@ export default function DailyCollection() {
         </div>
       )}
 
+      {/* Historical view notice (separates as-of balance from current payable) */}
+      {sheetData.is_historical_view && hasLoaded && !loadError && (
+        <div className="rounded-xl border border-[#40516A] bg-[#142439] px-4 py-2.5 text-xs text-[#C1CCDC]">
+          {t(
+            "daily_collection.historical_view_note",
+            "Historical view: balance as of the selected date and current payable balance are shown separately."
+          )}
+        </div>
+      )}
+
       {/* Customer List (Grouped in Route Order) */}
       {loading ? (
         <div className="py-20 text-center text-[#C1CCDC]">
@@ -765,7 +809,13 @@ export default function DailyCollection() {
         <div className="py-16 text-center fw-card">
           <FiUser size={34} className="mx-auto text-[#92A5BD] mb-3 opacity-60" />
           <p className="text-[#C1CCDC] text-sm font-medium">
-            {search ? t("customers.no_customers") : t("daily_collection.empty_place")}
+            {search
+              ? t("customers.no_customers")
+              : statusFilter === "paid"
+              ? t("daily_collection.empty_paid", "No payments collected for this filter yet.")
+              : statusFilter === "pending"
+              ? t("daily_collection.empty_pending", "No pending customers for this filter.")
+              : t("daily_collection.empty_place")}
           </p>
         </div>
       ) : (
@@ -793,8 +843,11 @@ export default function DailyCollection() {
                 <div className="divide-y divide-[#2B3D52] border-t border-[#2B3D52]">
                   {group.items.map((c) => {
                     const isPaid = (c.today_paid || 0) > 0;
-                    const currentInputAmt =
-                      inputAmounts[c.customer_id] ?? (c.daily_installment || "");
+                    const currentPayable =
+                      c.current_balance !== undefined ? Number(c.current_balance) : Number(c.balance || 0);
+                    const isAlreadySettled = currentPayable <= 0;
+                    const suggestedAmt = c.type === "DL" ? (c.suggested_amount ?? "") : "";
+                    const currentInputAmt = inputAmounts[c.customer_id] ?? suggestedAmt;
                     const isSubmitting = submittingCid === c.customer_id;
 
                     return (
@@ -829,12 +882,19 @@ export default function DailyCollection() {
                                 </button>
                                 {c.type === "Furniture" && (
                                   <span className="text-[9px] px-1.5 py-0.5 rounded bg-[#352B1E] text-[#F5C478] font-semibold border border-[#635C40]/40">
-                                    பர்னிச்சர்
+                                    {t("daily_collection.furniture_badge", "Furniture")}
                                   </span>
                                 )}
                                 {c.is_closed && (
                                   <span className="text-[9px] px-1.5 py-0.5 rounded bg-[#3B2329] text-[#F09B95] font-semibold border border-[#F09B95]/30">
-                                    {t("customers.closed")}
+                                    {c.historical_closed_flag
+                                      ? t("daily_collection.historical_closed_flag", "Closed later")
+                                      : t("customers.closed")}
+                                  </span>
+                                )}
+                                {c.pre_loan_payment_flag && (
+                                  <span className="text-[9px] px-1.5 py-0.5 rounded bg-[#352B1E] text-[#F5C478] font-semibold border border-[#635C40]/50">
+                                    {t("daily_collection.pre_loan_badge", "Pre-loan")}
                                   </span>
                                 )}
                               </div>
@@ -842,16 +902,16 @@ export default function DailyCollection() {
                               <div className="text-[11px] text-[#92A5BD] mt-0.5 flex flex-wrap items-center gap-x-2">
                                 {c.daily_installment > 0 && (
                                   <span className="tabular-nums">
-                                    Due ₹{c.daily_installment}
+                                    {t("daily_collection.daily_due_short", "Due")} ₹{c.daily_installment}
                                   </span>
                                 )}
                                 {c.yesterday_paid > 0 ? (
                                   <span className="text-[#92DDBA] tabular-nums">
-                                    நேற்று ₹{c.yesterday_paid}
+                                    {t("daily_collection.yesterday_paid", "Yesterday")} ₹{c.yesterday_paid}
                                   </span>
                                 ) : c.last_payment_date ? (
                                   <span className="tabular-nums">
-                                    Last: {c.last_payment_date} (₹{c.last_payment_amount})
+                                    {t("daily_collection.last_paid", "Last Payment")}: {c.last_payment_date} (₹{c.last_payment_amount})
                                   </span>
                                 ) : (
                                   <span className="text-[#F5C478]">
@@ -868,8 +928,15 @@ export default function DailyCollection() {
                               ₹{(c.balance || 0).toLocaleString("en-IN")}
                             </b>
                             <small className="block text-[10px] text-[#92A5BD]">
-                              {t("fieldwork.remaining", "Remaining")}
+                              {sheetData.is_historical_view
+                                ? t("daily_collection.as_of_balance", "Balance as of date")
+                                : t("fieldwork.remaining", "Remaining")}
                             </small>
+                            {sheetData.is_historical_view && (
+                              <small className="block text-[10px] text-[#F0C979] tabular-nums mt-0.5">
+                                {t("daily_collection.current_payable", "Current payable")}: ₹{currentPayable.toLocaleString("en-IN")}
+                              </small>
+                            )}
                           </div>
 
                           {/* Record / Paid Action Area */}
@@ -883,7 +950,7 @@ export default function DailyCollection() {
                                 <button
                                   type="button"
                                   onClick={() => handleUndo(c)}
-                                  disabled={isSubmitting || Boolean(loadError) || !hasLoaded}
+                                  disabled={isSubmitting || actionsDisabled}
                                   className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#172536] hover:bg-[#3B2329] border border-[#40516A] hover:border-[#F09B95]/50 text-[#C1CCDC] hover:text-[#F09B95] text-[11px] font-semibold transition cursor-pointer touch-manipulation disabled:opacity-50 disabled:cursor-not-allowed"
                                   title={t("daily_collection.undo")}
                                 >
@@ -922,12 +989,17 @@ export default function DailyCollection() {
 
                                   <button
                                     type="button"
-                                    disabled={isSubmitting || Boolean(loadError) || !hasLoaded}
+                                    disabled={isSubmitting || actionsDisabled || isAlreadySettled}
                                     onClick={() => handleCollect(c)}
+                                    title={isAlreadySettled ? t("daily_collection.already_settled", "Already settled") : undefined}
                                     className="fw-btn-gold flex-1 md:flex-initial min-h-[44px] md:min-h-[38px] px-3.5 rounded-[10px] text-[12px] font-bold whitespace-nowrap inline-flex items-center justify-center gap-1.5 cursor-pointer"
                                   >
                                     <FiCheck size={14} />
-                                    <span>{t("daily_collection.collect_btn")}</span>
+                                    <span>
+                                      {isAlreadySettled
+                                        ? t("daily_collection.already_settled", "Already settled")
+                                        : t("daily_collection.collect_btn")}
+                                    </span>
                                   </button>
                                 </div>
 
@@ -974,6 +1046,58 @@ export default function DailyCollection() {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Exact Undo Receipt Picker Modal (when multiple receipts exist on selectedDate) */}
+      {undoPickerCustomer && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+          <div
+            className="fixed inset-0 bg-black/60 backdrop-blur-[2px]"
+            onClick={() => setUndoPickerCustomer(null)}
+          />
+          <div className="relative z-10 w-full max-w-md bg-[#101A2A] border border-[#40516A] rounded-[18px] p-5 shadow-2xl space-y-4">
+            <div>
+              <h3 className="text-base font-semibold text-[#F5F7FA]">
+                {t("daily_collection.choose_receipt_title", "Select receipt to undo")}
+              </h3>
+              <p className="text-xs text-[#92A5BD] mt-1">
+                #{undoPickerCustomer.customer_id} · {undoPickerCustomer.name} · {selectedDate}
+              </p>
+            </div>
+            <div className="divide-y divide-[#2B3D52] border-y border-[#2B3D52]">
+              {(undoPickerCustomer.today_receipts || []).map((r) => (
+                <div key={r.id} className="flex items-center justify-between gap-3 py-3 text-sm">
+                  <div className="min-w-0">
+                    <b className="text-[#F5F7FA] tabular-nums block">
+                      {t("daily_collection.receipt_label", "Receipt")} #{r.id} · ₹{Number(r.amount_paid || 0).toLocaleString("en-IN")}
+                    </b>
+                    <small className="text-[11px] text-[#92A5BD] tabular-nums">
+                      {r.payment_date || selectedDate}
+                      {r.created_at
+                        ? ` · ${new Date(r.created_at).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}`
+                        : ""}
+                    </small>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={submittingCid === undoPickerCustomer.customer_id || actionsDisabled}
+                    onClick={() => executeUndoReceipt(undoPickerCustomer, r, undoPickerCustomer.lookupDate || selectedDate)}
+                    className="px-3 py-1.5 rounded-lg bg-[#3B2329] hover:bg-[#8F3A38] border border-[#F09B95]/40 text-[#F5C2BE] text-xs font-semibold cursor-pointer shrink-0 disabled:opacity-50"
+                  >
+                    {t("daily_collection.undo")}
+                  </button>
+                </div>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setUndoPickerCustomer(null)}
+              className="fw-btn-secondary w-full py-2.5 rounded-xl text-sm cursor-pointer"
+            >
+              {t("customers.cancel", "Cancel")}
+            </button>
+          </div>
         </div>
       )}
 

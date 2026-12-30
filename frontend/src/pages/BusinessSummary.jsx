@@ -113,8 +113,8 @@ function BusinessSummary() {
       onClick: () => setShowOutstandingDrawer(true),
     },
     {
-      title: t("business_summary.active_customers"),
-      value: data?.total_customers || 0,
+      title: t("business_summary.total_customers", "Total Customers"),
+      value: data?.total_customers ?? 0,
       border: "border-[#2B3D52]",
       valueColor: "text-[#F5F7FA]",
     },
@@ -125,8 +125,8 @@ function BusinessSummary() {
       valueColor: "text-[#92DDBA]",
     },
     {
-      title: t("customers.active"),
-      value: displayedActiveLoans || 0,
+      title: t("business_summary.active_loans", "Active Loans"),
+      value: displayedActiveLoans ?? 0,
       border: "border-[#2B3D52]",
       valueColor: "text-[#F5F7FA]",
     },

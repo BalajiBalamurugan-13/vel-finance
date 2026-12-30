@@ -121,21 +121,26 @@ function CashDrawer({ open, onClose, cash, summary, onAddInvestment, onOpenLoans
               </span>
             </div>
 
-            {Boolean(summary.reconciliation_adjustment) && (
-              <div className="py-3 flex justify-between items-center gap-2 bg-[#2E281B] px-2.5 -mx-2.5 rounded-lg my-1">
-                <div>
-                  <span className="text-[#F5C478] text-xs font-semibold block">
-                    {t("dashboard.cash_reconciliation_adj")}
+            <div className="py-3 flex justify-between items-center">
+              <span className="text-[#C1CCDC] font-medium">
+                {t("dashboard.net_cash_movement", "Net cash movement")}
+              </span>
+              {(() => {
+                const netMove =
+                  summary.net_cash_movement !== undefined
+                    ? Number(summary.net_cash_movement)
+                    : Number(summary.closing_cash || 0) - Number(summary.opening_cash || 0);
+                return (
+                  <span
+                    className={`font-semibold tabular-nums ${
+                      netMove >= 0 ? "text-[#92DDBA]" : "text-[#F09B95]"
+                    }`}
+                  >
+                    {netMove > 0 ? "+" : netMove < 0 ? "-" : ""}₹{Math.abs(netMove).toLocaleString("en-IN")}
                   </span>
-                  <span className="text-[11px] text-[#C1CCDC] block tabular-nums">
-                    {summary.reconciliation?.checkpoint_date || "2026-12-29"}
-                  </span>
-                </div>
-                <span className="font-semibold text-[#F5C478] tabular-nums whitespace-nowrap">
-                  {summary.reconciliation_adjustment < 0 ? "- " : "+ "}₹{Math.abs(summary.reconciliation_adjustment).toLocaleString("en-IN")}
-                </span>
-              </div>
-            )}
+                );
+              })()}
+            </div>
 
             <div className="py-4 flex justify-between items-center">
               <span className="text-base font-semibold text-[#F5F7FA]">
@@ -147,67 +152,6 @@ function CashDrawer({ open, onClose, cash, summary, onAddInvestment, onOpenLoans
             </div>
           </div>
         )}
-
-        {/* Transparent Cash Checkpoint & Unresolved Historical Reconciliation */}
-        {(cash?.reconciliation?.checkpoint_active || summary?.reconciliation?.checkpoint_active) && (() => {
-          const recon = cash?.reconciliation || summary?.reconciliation;
-          const items = recon?.unresolved_items || [];
-          return (
-            <div className="mt-5 p-4 rounded-[16px] bg-[#2E281B] border border-[#635C40] text-xs space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-[#F5C478]">
-                  {t("dashboard.cash_reconciliation_title")}
-                </span>
-                <span className="tabular-nums text-[10px] px-2 py-0.5 rounded-full bg-[#182434] text-[#F0C979] border border-[#635C40]/60">
-                  {recon.checkpoint_date}
-                </span>
-              </div>
-              <div className="space-y-1 tabular-nums text-[11px] text-[#C1CCDC]">
-                <div className="flex justify-between">
-                  <span>{t("dashboard.verified_physical_cash")}:</span>
-                  <span className="text-[#92DDBA] font-semibold">
-                    ₹{(recon.verified_amount || 0).toLocaleString("en-IN")}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span>{t("dashboard.cash_reconciliation_adj")}:</span>
-                  <span className="text-[#F5C478] font-semibold">
-                    {recon.checkpoint_adjustment < 0 ? "-" : "+"}₹{Math.abs(recon.checkpoint_adjustment || 0).toLocaleString("en-IN")}
-                  </span>
-                </div>
-              </div>
-              <p className="text-[11px] text-[#C1CCDC]/90 leading-relaxed">
-                {t("dashboard.cash_reconciliation_note")}
-              </p>
-              {items.length > 0 && (
-                <div className="pt-2 border-t border-[#635C40]/40 space-y-1.5">
-                  <div className="flex justify-between text-[11px] font-semibold text-[#F5C478]">
-                    <span>{t("dashboard.unresolved_historical_items")} ({items.length})</span>
-                    <span className="tabular-nums">
-                      ₹{(recon.unresolved_excluded_amount || 0).toLocaleString("en-IN")}
-                    </span>
-                  </div>
-                  <div className="space-y-1">
-                    {items.map((item) => (
-                      <div
-                        key={item.id}
-                        className="flex items-center justify-between text-[11px] tabular-nums bg-[#142439] rounded-lg px-2.5 py-1.5 text-[#C1CCDC]"
-                      >
-                        <span>
-                          #{item.id} · {item.source}
-                          {item.reference_id ? ` (#${item.reference_id})` : ""} · {item.date}
-                        </span>
-                        <span className="text-[#F5C478] font-semibold">
-                          -₹{(item.amount || 0).toLocaleString("en-IN")}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          );
-        })()}
       </div>
     </div>
   );

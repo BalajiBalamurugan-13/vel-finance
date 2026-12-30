@@ -72,7 +72,7 @@ function renderGapCell(c, t) {
       </span>
       {c.last_payment_date && (
         <span className="block text-[10px] text-[#92A5BD] mt-0.5 tabular-nums">
-          {c.last_payment_date}
+          {t("loan_risk.last_payment_label", "Last paid")}: {c.last_payment_date}
         </span>
       )}
     </div>

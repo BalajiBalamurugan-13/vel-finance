@@ -146,12 +146,23 @@ function Dashboard() {
   const cashBalance = Number(dashboardData.cash?.cash_balance || 0);
   const collectedToday = Number(dashboardData.summary?.total_collected || 0);
   const expenseToday = Number(dashboardData.summary?.total_expense || 0);
-  const netToday = Number(dashboardData.summary?.net_amount || 0);
+  const dashFlow = dashboardData.cash_flow || null;
+  const netToday =
+    dashFlow?.net_cash_movement !== undefined
+      ? Number(dashFlow.net_cash_movement)
+      : Number(dashboardData.summary?.net_cash_movement ?? dashboardData.summary?.net_amount ?? 0);
   const todayLoansList = dashboardData?.today_loans?.loans || [];
-  const todayLoansCash = todayLoansList.reduce(
-    (sum, item) => sum + Number(item.cash_deducted ?? item.net_given ?? 0),
-    0
-  );
+  const dlLoansCount = todayLoansList.filter((item) => item.type !== "Furniture").length;
+  const furnLoansCount = todayLoansList.filter((item) => item.type === "Furniture").length;
+  const todayInvestments = Number(dashFlow?.investments || 0);
+  const todayAdvances = Number(dashFlow?.advances || 0);
+  const todayPurchases = Number(dashFlow?.purchases || 0);
+  const todayLoansCash =
+    dashFlow?.loans !== undefined
+      ? Number(dashFlow.loans || 0)
+      : todayLoansList
+          .filter((item) => item.type !== "Furniture")
+          .reduce((sum, item) => sum + Number(item.cash_deducted ?? item.net_given ?? 0), 0);
 
   // Real collection progress derived purely from today's backend records
   const paidCustomerIds = new Set(
@@ -170,10 +181,6 @@ function Dashboard() {
   const activeLoansVal =
     portfolioStats?.active_loans_as_of ?? portfolioStats?.active_loans;
   const atRiskVal = riskStats?.summary?.at_risk_count;
-
-  const checkpointActive = Boolean(
-    dashboardData.cash?.reconciliation?.checkpoint_active
-  );
 
   return (
     <div className="max-w-[1160px] mx-auto space-y-6">
@@ -211,9 +218,7 @@ function Dashboard() {
 
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px] sm:text-[12px] text-[#FFF7E8]/85">
             <span>
-              {checkpointActive
-                ? t("fieldwork.verified_cash_sub", "Verified cash in hand")
-                : t("dashboard.cash_flow", "Cash Flow")}
+              {t("dashboard.cash_flow", "Cash Flow")}
             </span>
             <button
               type="button"
@@ -378,6 +383,22 @@ function Dashboard() {
           </div>
 
           <div className="divide-y divide-[#2B3D52] border-y border-[#2B3D52]">
+            {todayInvestments > 0 && (
+              <div className="w-full flex items-center gap-3 py-3 px-1.5 -mx-1.5">
+                <span className="h-8 w-8 rounded-full bg-[#2D3A4A] text-[#92DDBA] grid place-items-center shrink-0">
+                  <FiArrowDownLeft size={16} />
+                </span>
+                <div className="min-w-0">
+                  <b className="block text-[13px] font-semibold text-[#F5F7FA] truncate">
+                    {t("dashboard.investment", "Investment")}
+                  </b>
+                </div>
+                <span className="ml-auto text-[14px] font-semibold text-[#92DDBA] tabular-nums whitespace-nowrap">
+                  +₹{formatINR(todayInvestments)}
+                </span>
+              </div>
+            )}
+
             <button
               type="button"
               onClick={() => setSelectedCard("collected")}
@@ -399,6 +420,47 @@ function Dashboard() {
               </span>
             </button>
 
+            {todayAdvances > 0 && (
+              <div className="w-full flex items-center gap-3 py-3 px-1.5 -mx-1.5">
+                <span className="h-8 w-8 rounded-full bg-[#2D3A4A] text-[#92DDBA] grid place-items-center shrink-0">
+                  <FiArrowDownLeft size={16} />
+                </span>
+                <div className="min-w-0">
+                  <b className="block text-[13px] font-semibold text-[#F5F7FA] truncate">
+                    {t("dashboard.furniture_advance", "Furniture Advance")}
+                  </b>
+                </div>
+                <span className="ml-auto text-[14px] font-semibold text-[#92DDBA] tabular-nums whitespace-nowrap">
+                  +₹{formatINR(todayAdvances)}
+                </span>
+              </div>
+            )}
+
+            {todayPurchases > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedCard("loans")}
+                className="w-full flex items-center gap-3 py-3 hover:bg-[#182434]/40 px-1.5 -mx-1.5 rounded-lg transition text-left cursor-pointer"
+              >
+                <span className="h-8 w-8 rounded-full bg-[#352B1E] text-[#F5C478] grid place-items-center shrink-0">
+                  <FiArrowUpRight size={16} />
+                </span>
+                <div className="min-w-0">
+                  <b className="block text-[13px] font-semibold text-[#F5F7FA] truncate">
+                    {t("dashboard.furniture_purchase", "Furniture Purchase")}
+                  </b>
+                  {furnLoansCount > 0 && (
+                    <small className="block text-[11px] text-[#92A5BD] tabular-nums">
+                      {furnLoansCount}
+                    </small>
+                  )}
+                </div>
+                <span className="ml-auto text-[14px] font-semibold text-[#F5F7FA] tabular-nums whitespace-nowrap">
+                  -₹{formatINR(todayPurchases)}
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setSelectedCard("loans")}
@@ -412,7 +474,7 @@ function Dashboard() {
                   {t("fieldwork.new_loans_today", "New loans disbursed")}
                 </b>
                 <small className="block text-[11px] text-[#92A5BD] tabular-nums">
-                  {todayLoansList.length} loan{todayLoansList.length === 1 ? "" : "s"}
+                  {dlLoansCount} DL
                 </small>
               </div>
               <span className="ml-auto text-[14px] font-semibold text-[#F5F7FA] tabular-nums whitespace-nowrap">
@@ -441,6 +503,15 @@ function Dashboard() {
               </span>
             </button>
 
+            {dashboardData.expense_detail_ambiguous && (
+              <div className="py-2 px-1.5 text-[11px] text-[#F5C478]">
+                {t(
+                  "dashboard.detail_ambiguous_warning",
+                  "Some legacy expense details could not be uniquely matched; cash totals are unaffected."
+                )}
+              </div>
+            )}
+
             <button
               type="button"
               onClick={() => setSelectedCard("net")}
@@ -456,7 +527,7 @@ function Dashboard() {
                   netToday >= 0 ? "text-[#F0C979]" : "text-[#F09B95]"
                 }`}
               >
-                {netToday >= 0 ? `+₹${formatINR(netToday)}` : `-₹${formatINR(Math.abs(netToday))}`}
+                {netToday > 0 ? `+₹${formatINR(netToday)}` : netToday < 0 ? `-₹${formatINR(Math.abs(netToday))}` : "₹0"}
               </span>
             </button>
           </div>

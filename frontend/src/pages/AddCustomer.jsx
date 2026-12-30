@@ -435,14 +435,14 @@ function AddCustomer() {
                 <>
                   <div>
                     <label className={labelStyles}>
-                      விற்பனை விலை <span className="text-[#F09B95]">*</span>
+                      {t("add_customer.selling_price", "Selling Price")} <span className="text-[#F09B95]">*</span>
                     </label>
                     <input
                       type="number"
                       onWheel={(e) => e.target.blur()}
                       inputMode="numeric"
                       name="selling_price"
-                      placeholder="Enter selling price"
+                      placeholder={t("add_customer.enter_selling_price", "Enter selling price")}
                       value={formData.selling_price}
                       onChange={handleChange}
                       className={inputStyles}
@@ -454,14 +454,14 @@ function AddCustomer() {
 
                   <div>
                     <label className={labelStyles}>
-                      லாபம் <span className="text-[#F09B95]">*</span>
+                      {t("add_customer.profit_label", "Profit Margin")} <span className="text-[#F09B95]">*</span>
                     </label>
                     <input
                       type="number"
                       onWheel={(e) => e.target.blur()}
                       inputMode="numeric"
                       name="interest"
-                      placeholder="Enter profit"
+                      placeholder={t("add_customer.enter_profit", "Enter profit")}
                       value={formData.interest}
                       onChange={handleChange}
                       className={inputStyles}
@@ -472,13 +472,13 @@ function AddCustomer() {
                   </div>
 
                   <div className="sm:col-span-2">
-                    <label className={labelStyles}>முன்பணம்</label>
+                    <label className={labelStyles}>{t("add_customer.advance_amount", "Advance Amount")}</label>
                     <input
                       type="number"
                       onWheel={(e) => e.target.blur()}
                       inputMode="numeric"
                       name="advance_amount"
-                      placeholder="Enter advance amount"
+                      placeholder={t("add_customer.enter_advance", "Enter advance amount")}
                       value={formData.advance_amount}
                       onChange={handleChange}
                       className={inputStyles}
@@ -587,19 +587,19 @@ function AddCustomer() {
           ) : (
             <div className="divide-y divide-white/15 border-t border-white/15 text-[13px]">
               <div className="flex justify-between py-2.5 gap-2">
-                <span className="text-[#DFE9E9]">நாம் வாங்கும் விலை</span>
+                <span className="text-[#DFE9E9]">{t("add_customer.purchase_cost", "Purchase Cost")}</span>
                 <b className="text-[#FFF8ED] tabular-nums">
                   ₹{Number(loan.purchaseCost || 0).toLocaleString("en-IN")}
                 </b>
               </div>
               <div className="flex justify-between py-2.5 gap-2">
-                <span className="text-[#DFE9E9]">முன்பணம்</span>
+                <span className="text-[#DFE9E9]">{t("add_customer.advance_amount", "Advance Amount")}</span>
                 <b className="text-[#92DDBA] tabular-nums">
                   ₹{Number(formData.advance_amount || 0).toLocaleString("en-IN")}
                 </b>
               </div>
               <div className="flex justify-between py-2.5 gap-2">
-                <span className="text-[#DFE9E9]">வாடிக்கையாளர் பாக்கி</span>
+                <span className="text-[#DFE9E9]">{t("add_customer.remaining_amount", "Remaining Balance")}</span>
                 <b className="text-[#F2CF86] tabular-nums">
                   ₹{Number(loan.remainingAmount || 0).toLocaleString("en-IN")}
                 </b>

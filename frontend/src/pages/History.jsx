@@ -270,6 +270,21 @@ function History() {
                   <span className="tabular-nums">₹{(cashFlow.expenses || 0).toLocaleString("en-IN")}</span>
                 </div>
 
+                <div className="flex justify-between py-2.5 text-[#C1CCDC]">
+                  <span className="font-medium">{t("dashboard.net_cash_movement", "Net cash movement")}</span>
+                  {(() => {
+                    const nm =
+                      cashFlow.net_cash_movement !== undefined
+                        ? Number(cashFlow.net_cash_movement)
+                        : Number(cashFlow.closing_cash || 0) - Number(cashFlow.opening_cash || 0);
+                    return (
+                      <span className={`font-semibold tabular-nums ${nm >= 0 ? "text-[#92DDBA]" : "text-[#F09B95]"}`}>
+                        {nm > 0 ? "+" : nm < 0 ? "-" : ""}₹{Math.abs(nm).toLocaleString("en-IN")}
+                      </span>
+                    );
+                  })()}
+                </div>
+
                 <div className="flex items-center justify-between pt-4 mt-1">
                   <span className="text-lg font-semibold text-[#F5F7FA]">
                     {t("history.closing_cash")}
@@ -319,6 +334,14 @@ function History() {
 
           <div>
             <h2 className="text-base font-semibold text-[#F5F7FA] mb-2.5">{t("history.expenses")}</h2>
+            {history.expense_detail_ambiguous && (
+              <div className="mb-2.5 rounded-xl border border-[#635C40] bg-[#2E281B] px-3.5 py-2 text-xs text-[#F5C478]">
+                {t(
+                  "dashboard.detail_ambiguous_warning",
+                  "Some legacy expense details could not be uniquely matched; cash totals are unaffected."
+                )}
+              </div>
+            )}
 
             {history.expenses.length === 0 ? (
               <div className="fw-card p-6 text-center text-[#92A5BD] text-sm">
