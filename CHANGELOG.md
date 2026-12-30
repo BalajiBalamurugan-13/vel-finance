@@ -4,6 +4,28 @@ All notable changes to this project will be documented in this file.
 
 The format is inspired by **Keep a Changelog**, and this project follows **Semantic Versioning**.
 
+## [2.1.0] - October 2026
+
+### Added
+
+#### Frontend
+- Dedicated **Loan Risk & Overdue** page (`/loan-risk`) with:
+  - 4 interactive KPI metric cards (`Current`, `Overdue`, `At Risk`, `Total Overdue Amount`)
+  - Filter toolbar with live search, place/route selector, loan type selector, and status tabs
+  - Dual desktop table and mobile card layout displaying collections over time (**Today**, **7 Days**, **30 Days**), payment gaps, and status
+  - One-click customer profile drawer integration
+- Category Profit cards on **Business Summary** page (`/business-summary`) displaying:
+  - Overall Portfolio Realized Summary (Disbursed, Collected, Net Realized Profit)
+  - Category-level breakdown for DL (Daily Loan) and Furniture loans with recovery progress bars
+- Comprehensive Tamil (`ta`) and English (`en`) translations for all new risk and profit components
+
+#### Backend
+- Dedicated `GET /transactions/loan-risk` endpoint in `backend/routes/transactions.py` with:
+  - Daily lending risk classification (Current: 0–1 day gap, Overdue: 2–7 days gap, At Risk: 8+ days gap or Never Paid)
+  - Payment recency aggregations (`paid_today`, `paid_last_7d`, `paid_last_30d`)
+  - Capital-at-risk and overdue installment calculations
+  - Multi-criteria filtering by status, place, loan type, and search term
+
 ---
 
 ## [1.0.0] - July 2026

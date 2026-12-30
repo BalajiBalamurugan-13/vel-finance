@@ -1,10 +1,51 @@
 @import "tailwindcss";
 
+:root {
+  --fw-base: #101826;
+  --fw-head: #0B111D;
+  --fw-rail: #0B111D;
+  --fw-railtext: #E0E7F3;
+  --fw-surface: #182434;
+  --fw-raised: #223347;
+  --fw-edge: #2B3D52;
+  --fw-edge2: #40516A;
+  --fw-text: #F5F7FA;
+  --fw-muted: #C1CCDC;
+  --fw-quiet: #92A5BD;
+  --fw-accent: #F0C979;
+  --fw-heroaccent: #F4CF82;
+  --fw-accentink: #231A0A;
+  --fw-accentsoft: #2D3A4A;
+  --fw-accentedge: #635C40;
+  --fw-panel: #1C3A47;
+  --fw-panel2: #142439;
+  --fw-field: #172536;
+  --fw-payfield: #203247;
+  --fw-menu: #101A2A;
+  --fw-avatar: #31465E;
+  --fw-avatartext: #F2C981;
+  --fw-good: #92DDBA;
+  --fw-warn: #F5C478;
+  --fw-danger: #F09B95;
+  --fw-hero1: #224559;
+  --fw-hero2: #17263B;
+  --fw-cta1: #F2C979;
+  --fw-cta2: #C49A47;
+  --fw-ctatext: #22190B;
+  --fw-dial1: #2C4B5C;
+  --fw-dial2: #22364A;
+  --fw-dial3: #17263B;
+  --fw-dialtrack: #40516A;
+  --fw-dialedge: #72919D;
+  color-scheme: dark;
+}
+
 html,
 body,
 #root {
-  background-color: #020617;
-  color: #ffffff;
+  background-color: var(--fw-base);
+  color: var(--fw-text);
+  font-family: system-ui, -apple-system, "Segoe UI", "Noto Sans Tamil", sans-serif;
   min-height: 100%;
   margin: 0;
   padding: 0;
@@ -12,6 +53,164 @@ body,
 
 .color-scheme-dark {
   color-scheme: dark;
+}
+
+/* ── Fieldwork A · Midnight Gold reusable surfaces & controls ── */
+.fw-hero {
+  background: linear-gradient(120deg, var(--fw-hero1), var(--fw-hero2));
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 20px;
+}
+
+.fw-collectionbar {
+  background: linear-gradient(118deg, var(--fw-hero1), var(--fw-hero2));
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 18px;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.16);
+}
+
+.fw-review {
+  background: linear-gradient(125deg, var(--fw-hero1), var(--fw-hero2));
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 20px;
+}
+
+.fw-card {
+  background-color: var(--fw-surface);
+  border: 1px solid var(--fw-edge);
+  border-radius: 18px;
+}
+
+.fw-btn-gold {
+  background: linear-gradient(125deg, var(--fw-cta1), var(--fw-cta2));
+  color: var(--fw-ctatext);
+  border: 1px solid color-mix(in srgb, var(--fw-cta1) 70%, white 10%);
+  font-weight: 720;
+  transition: filter 150ms ease, transform 120ms ease, opacity 150ms ease;
+}
+.fw-btn-gold:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+.fw-btn-gold:active:not(:disabled) {
+  transform: scale(0.985);
+}
+.fw-btn-gold:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.fw-btn-secondary {
+  background-color: var(--fw-raised);
+  border: 1px solid var(--fw-accentedge);
+  color: var(--fw-text);
+  font-weight: 650;
+  transition: background-color 150ms ease, border-color 150ms ease, transform 120ms ease;
+}
+.fw-btn-secondary:hover:not(:disabled) {
+  background-color: var(--fw-accentsoft);
+  border-color: var(--fw-accent);
+}
+.fw-btn-secondary:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.fw-field {
+  background-color: var(--fw-field);
+  border: 1px solid var(--fw-edge2);
+  color: var(--fw-text);
+  border-radius: 11px;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+.fw-field::placeholder {
+  color: var(--fw-quiet);
+  opacity: 0.78;
+}
+.fw-field:focus {
+  outline: none;
+  border-color: var(--fw-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--fw-accent) 28%, transparent);
+}
+
+.fw-dial {
+  position: relative;
+  border-radius: 9999px;
+  display: grid;
+  place-items: center;
+  isolation: isolate;
+}
+.fw-dial::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: conic-gradient(
+    from -90deg,
+    var(--fw-heroaccent) 0 var(--fw-pct, 0%),
+    rgba(255, 255, 255, 0.16) var(--fw-pct, 0%) 100%
+  );
+  mask: radial-gradient(transparent 60%, black 61% 69%, transparent 70%);
+  -webkit-mask: radial-gradient(transparent 60%, black 61% 69%, transparent 70%);
+}
+.fw-dial::after {
+  content: "";
+  position: absolute;
+  inset: 14%;
+  border-radius: 9999px;
+  border: 1px solid var(--fw-dialedge);
+  z-index: -1;
+  background: radial-gradient(ellipse at center, var(--fw-dial1), var(--fw-dial2) 75%, var(--fw-dial3));
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom Toastify Midnight Gold styling */
+.Toastify__toast {
+  background: #101A2A !important;
+  color: #F5F7FA !important;
+  border: 1px solid #40516A !important;
+  border-radius: 14px !important;
+  font-size: 13px !important;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42) !important;
+}
+.Toastify__toast--success .Toastify__progress-bar {
+  background: #92DDBA !important;
+}
+.Toastify__toast--error .Toastify__progress-bar {
+  background: #F09B95 !important;
+}
+.Toastify__toast--warning .Toastify__progress-bar {
+  background: #F0C979 !important;
+}
+.Toastify__close-button {
+  color: #C1CCDC !important;
+}
+
+/* Hide scrollbars nicely on horizontal chip strips */
+.scrollbar-none {
+  scrollbar-width: none;
+}
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
+/* Subtle custom focus ring for accessibility */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--fw-accent);
+  outline-offset: 2px;
+}
+
+/* Subtle thin scrollbars for dark Midnight Gold surfaces */
+@media screen {
+  * {
+    scrollbar-color: #2B3D52 #101826;
+    scrollbar-width: thin;
+  }
 }
 
 /* ════════════════════════════════════════════════════════════════════════════
@@ -60,10 +259,11 @@ body,
    ════════════════════════════════════════════════════════════════════════════ */
 @media print {
 
-  /* 1. A4 Landscape page rule */
+  /* 1. A4 Landscape page rule — force white paper background across all margins */
   @page {
     size: A4 landscape;
     margin: 7mm 10mm;
+    background: #ffffff;
   }
 
   /* 2. Hide entire application */
@@ -71,12 +271,15 @@ body,
     display: none !important;
   }
 
-  /* 3. Reset body for clean white paper */
+  /* 3. Reset root/color-scheme/body for fully white paper (prevents dark @page margins) */
+  :root,
   html,
   body {
+    color-scheme: light !important;
     margin: 0 !important;
     padding: 0 !important;
     background: #ffffff !important;
+    background-color: #ffffff !important;
     color: #000000 !important;
     font-family: Arial, "Helvetica Neue", Helvetica, sans-serif !important;
     font-size: 9pt !important;
@@ -90,8 +293,9 @@ body,
   /* 4. Show print document */
   .print-document {
     display: block !important;
-    background: #ffffff;
-    color: #000000;
+    background: #ffffff !important;
+    background-color: #ffffff !important;
+    color: #000000 !important;
     width: 100%;
     box-sizing: border-box;
   }
@@ -105,7 +309,8 @@ body,
     position: relative;
     width: 100%;
     box-sizing: border-box;
-    background: #ffffff;
+    background: #ffffff !important;
+    background-color: #ffffff !important;
     page-break-after: always;
     break-after: page;
     page-break-inside: avoid;

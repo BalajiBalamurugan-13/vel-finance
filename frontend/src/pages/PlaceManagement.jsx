@@ -1,6 +1,7 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { toast } from "react-toastify";
 import {
+  FiAlertCircle,
   FiMapPin,
   FiPlus,
   FiArrowUp,
@@ -26,8 +27,12 @@ import { useLanguage } from "../context/LanguageContext";
 function PlaceManagement() {
   const { t } = useLanguage();
   const [places, setPlaces] = useState([]);
+  const [hasLoaded, setHasLoaded] = useState(false);
+  const [loadError, setLoadError] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const requestIdRef = useRef(0);
+  const hasLoadedRef = useRef(false);
   const [newName, setNewName] = useState("");
   const [newSession, setNewSession] = useState("morning");
   const [filterSession, setFilterSession] = useState("all");
@@ -46,22 +51,36 @@ function PlaceManagement() {
   const [moveModalPlace, setMoveModalPlace] = useState(null);
   const [targetPos, setTargetPos] = useState("");
 
-  async function loadPlaces() {
-    setLoading(true);
-    try {
-      const data = await getPlaces();
-      setPlaces(data || []);
-    } catch (err) {
-      console.error(err);
-      toast.error("Failed to load places.");
-    } finally {
-      setLoading(false);
+  const loadPlaces = useCallback(async (forceRefresh = false) => {
+    const reqId = ++requestIdRef.current;
+    setLoadError(null);
+    if (!hasLoadedRef.current) {
+      setLoading(true);
     }
-  }
+    try {
+      const data = await getPlaces({ forceRefresh });
+      if (reqId !== requestIdRef.current) return;
+      setPlaces(Array.isArray(data) ? data : []);
+      hasLoadedRef.current = true;
+      setHasLoaded(true);
+    } catch (err) {
+      if (reqId !== requestIdRef.current) return;
+      console.error(err);
+      setLoadError("load_failed");
+      toast.error(t("places.load_failed", "Failed to load places."));
+    } finally {
+      if (reqId === requestIdRef.current) {
+        setLoading(false);
+      }
+    }
+  }, [t]);
 
   useEffect(() => {
-    loadPlaces();
-  }, []);
+    const timer = setTimeout(() => {
+      loadPlaces(false);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [loadPlaces]);
 
   // ── Persist Reorder ────────────────────────────────────────────────────────
   async function persistOrder(updatedPlaces) {
@@ -290,27 +309,27 @@ function PlaceManagement() {
 
   // ── Render ────────────────────────────────────────────────────────────────
   return (
-    <div className="w-full max-w-xl mx-auto px-0 sm:px-4 py-4 sm:py-6 pb-12">
+    <div className="w-full max-w-2xl mx-auto pb-12">
       <PageHeader
+        eyebrow={t("fieldwork.management", "Management")}
         title={t("places.title")}
         subtitle={t("places.subtitle")}
       />
 
       {/* Add new place */}
-      <div className="bg-[#182238] border border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xl mb-5">
-        <div className="flex items-center justify-between gap-2 mb-2.5">
-          <label className="text-sm font-medium text-slate-300">
+      <div className="fw-card p-4 sm:p-5 mb-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <label className="text-[11px] uppercase tracking-wider font-semibold text-[#C1CCDC]">
             {t("places.add_place")}
           </label>
-          {/* Morning / Evening Selector for new place */}
-          <div className="inline-flex p-0.5 rounded-lg bg-slate-900 border border-slate-700/80 text-xs">
+          <div className="inline-flex p-0.5 rounded-full bg-[#142439] border border-[#2B3D52] text-xs">
             <button
               type="button"
               onClick={() => setNewSession("morning")}
-              className={`px-2.5 py-1 rounded-md font-semibold transition-all flex items-center gap-1 ${
+              className={`px-3 py-1 rounded-full font-semibold transition flex items-center gap-1 cursor-pointer ${
                 newSession === "morning"
-                  ? "bg-sky-600 text-white shadow-sm"
-                  : "text-slate-400 hover:text-white"
+                  ? "bg-[#2D3A4A] text-[#F0C979] border border-[#635C40]/70"
+                  : "text-[#C1CCDC] hover:text-[#F5F7FA] border border-transparent"
               }`}
             >
               <span>🌅</span>
@@ -319,10 +338,10 @@ function PlaceManagement() {
             <button
               type="button"
               onClick={() => setNewSession("evening")}
-              className={`px-2.5 py-1 rounded-md font-semibold transition-all flex items-center gap-1 ${
+              className={`px-3 py-1 rounded-full font-semibold transition flex items-center gap-1 cursor-pointer ${
                 newSession === "evening"
-                  ? "bg-amber-600 text-white shadow-sm"
-                  : "text-slate-400 hover:text-white"
+                  ? "bg-[#2D3A4A] text-[#F0C979] border border-[#635C40]/70"
+                  : "text-[#C1CCDC] hover:text-[#F5F7FA] border border-transparent"
               }`}
             >
               <span>🌇</span>
@@ -338,12 +357,13 @@ function PlaceManagement() {
             onChange={(e) => setNewName(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && handleAdd()}
             placeholder={t("places.search_placeholder")}
-            className="min-w-0 flex-1 bg-[#0f172a] border border-slate-700/80 rounded-xl px-3 sm:px-4 py-2.5 sm:py-3 text-sm sm:text-base text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all"
+            className="fw-field min-w-0 flex-1 px-3.5 py-2.5 text-sm min-h-[44px]"
           />
           <button
+            type="button"
             onClick={handleAdd}
-            disabled={adding || !newName.trim()}
-            className="shrink-0 flex items-center gap-1.5 sm:gap-2 bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 disabled:text-slate-500 disabled:cursor-not-allowed rounded-xl px-3.5 sm:px-5 py-2.5 sm:py-3 font-semibold text-sm sm:text-base text-white transition-all active:scale-95"
+            disabled={adding || !newName.trim() || !hasLoaded || Boolean(loadError)}
+            className="fw-btn-gold shrink-0 flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm min-h-[44px] cursor-pointer"
           >
             <FiPlus size={17} />
             <span>{adding ? t("common.loading") : t("places.save")}</span>
@@ -351,74 +371,104 @@ function PlaceManagement() {
         </div>
       </div>
 
-      {/* Quick Shuffle / Reorder Hint Banner */}
-      <div className="bg-emerald-950/40 border border-emerald-500/30 rounded-xl p-3 mb-4 flex items-center justify-between gap-3 text-xs text-emerald-200">
-        <div className="flex items-center gap-2">
-          <span className="text-base">↕️</span>
-          <span>{t("places.drag_hint")}</span>
-        </div>
+      {/* Reorder Hint Strip */}
+      <div className="bg-[#182434] border border-[#40516A] rounded-xl px-3.5 py-2.5 mb-4 flex items-center justify-between gap-3 text-xs text-[#C1CCDC]">
+        <span>{t("places.drag_hint")}</span>
         {saving && (
-          <span className="shrink-0 px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 animate-pulse text-[11px] font-medium">
+          <span className="shrink-0 px-2 py-0.5 rounded-full bg-[#2D3A4A] text-[#F0C979] border border-[#635C40]/60 text-[11px] font-medium">
             {t("places.saving_order")}
           </span>
         )}
       </div>
 
+      {/* Stale warning banner if refresh fails after initial valid load */}
+      {loadError && hasLoaded && (
+        <div
+          role="alert"
+          className="rounded-xl border border-[#635C40] bg-[#2E281B] px-4 py-3 mb-4 flex flex-wrap items-center justify-between gap-3 text-xs text-[#F5C478]"
+        >
+          <span className="inline-flex items-center gap-2 min-w-0">
+            <FiAlertCircle size={15} className="shrink-0" />
+            <span>{t("places.stale_warning", "Could not refresh. Showing last loaded places.")}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => loadPlaces(true)}
+            className="fw-btn-secondary px-3 py-1.5 rounded-lg text-xs cursor-pointer shrink-0"
+          >
+            {t("places.retry", "Retry")}
+          </button>
+        </div>
+      )}
+
       {/* Places list */}
-      <div className="bg-[#182238] border border-slate-800 rounded-2xl shadow-xl overflow-hidden">
-        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2.5">
+      <div className="fw-card overflow-hidden">
+        <div className="px-4 sm:px-5 py-3.5 border-b border-[#2B3D52] bg-[#142439] flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2">
-            <FiMapPin size={16} className="text-emerald-400 shrink-0" />
-            <span className="text-sm font-semibold text-slate-200">
+            <FiMapPin size={15} className="text-[#F0C979] shrink-0" />
+            <span className="text-xs font-semibold uppercase tracking-wider text-[#F5F7FA]">
               {t("places.priority")}
             </span>
           </div>
 
-          {/* Session Filter Tabs */}
-          <div className="inline-flex p-1 rounded-xl bg-slate-900 border border-slate-700/80 text-xs">
+          <div className="inline-flex p-0.5 rounded-full bg-[#182434] border border-[#2B3D52] text-xs">
             <button
               type="button"
               onClick={() => setFilterSession("all")}
-              className={`px-2.5 py-1 rounded-lg font-medium transition-all ${
+              className={`px-2.5 py-1 rounded-full font-semibold transition cursor-pointer tabular-nums ${
                 filterSession === "all"
-                  ? "bg-slate-700 text-white shadow-sm font-bold"
-                  : "text-slate-400 hover:text-white"
+                  ? "bg-[#2D3A4A] text-[#F0C979]"
+                  : "text-[#C1CCDC] hover:text-[#F5F7FA]"
               }`}
             >
-              📋 {t("places.all_sessions")} ({places.length})
+              {t("places.all_sessions")} ({!hasLoaded && loadError ? "—" : places.length})
             </button>
             <button
               type="button"
               onClick={() => setFilterSession("morning")}
-              className={`px-2.5 py-1 rounded-lg font-medium transition-all ${
+              className={`px-2.5 py-1 rounded-full font-semibold transition cursor-pointer tabular-nums ${
                 filterSession === "morning"
-                  ? "bg-sky-600 text-white shadow-sm font-bold"
-                  : "text-slate-400 hover:text-sky-300"
+                  ? "bg-[#2D3A4A] text-[#F0C979]"
+                  : "text-[#C1CCDC] hover:text-[#F5F7FA]"
               }`}
             >
-              🌅 {t("places.morning")} ({places.filter((p) => (p.session || "morning") === "morning").length})
+              {t("places.morning")} ({!hasLoaded && loadError ? "—" : places.filter((p) => (p.session || "morning") === "morning").length})
             </button>
             <button
               type="button"
               onClick={() => setFilterSession("evening")}
-              className={`px-2.5 py-1 rounded-lg font-medium transition-all ${
+              className={`px-2.5 py-1 rounded-full font-semibold transition cursor-pointer tabular-nums ${
                 filterSession === "evening"
-                  ? "bg-amber-600 text-white shadow-sm font-bold"
-                  : "text-slate-400 hover:text-amber-300"
+                  ? "bg-[#2D3A4A] text-[#F0C979]"
+                  : "text-[#C1CCDC] hover:text-[#F5F7FA]"
               }`}
             >
-              🌇 {t("places.evening")} ({places.filter((p) => p.session === "evening").length})
+              {t("places.evening")} ({!hasLoaded && loadError ? "—" : places.filter((p) => p.session === "evening").length})
             </button>
           </div>
         </div>
 
-        {loading ? (
-          <div className="flex items-center gap-3 text-slate-400 text-sm py-8 px-5">
-            <div className="w-5 h-5 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
-            Loading…
+        {loading && !hasLoaded ? (
+          <div className="flex items-center gap-3 text-[#C1CCDC] text-sm py-8 px-5">
+            <div className="w-5 h-5 border-2 border-[#F0C979] border-t-transparent rounded-full animate-spin" />
+            {t("common.loading")}
+          </div>
+        ) : loadError && !hasLoaded ? (
+          <div className="px-5 py-10 text-center space-y-3" role="alert">
+            <FiAlertCircle size={28} className="mx-auto text-[#F09B95]" />
+            <p className="text-[#F09B95] text-sm font-medium">
+              {t("places.load_failed", "Failed to load places. Please check your connection and retry.")}
+            </p>
+            <button
+              type="button"
+              onClick={() => loadPlaces(true)}
+              className="fw-btn-secondary px-4 py-2 rounded-xl text-sm cursor-pointer"
+            >
+              {t("places.retry", "Retry")}
+            </button>
           </div>
         ) : places.length === 0 ? (
-          <div className="px-5 py-8 text-center text-slate-500 text-sm">
+          <div className="px-5 py-8 text-center text-[#92A5BD] text-sm">
             No places yet. Add the first one above.
           </div>
         ) : (
@@ -429,7 +479,7 @@ function PlaceManagement() {
 
             if (displayedPlaces.length === 0) {
               return (
-                <div className="px-5 py-8 text-center text-slate-400 text-sm">
+                <div className="px-5 py-8 text-center text-[#92A5BD] text-sm">
                   {filterSession === "evening"
                     ? `${t("places.evening")} - ஊர்கள் ஏதும் ஒதுக்கப்படவில்லை`
                     : `${t("places.morning")} - ஊர்கள் ஏதும் ஒதுக்கப்படவில்லை`}
@@ -439,7 +489,7 @@ function PlaceManagement() {
 
             return (
               <ul
-                className="divide-y divide-slate-800/80"
+                className="divide-y divide-[#2B3D52]"
                 onTouchMove={filterSession === "all" ? handleTouchMove : undefined}
                 onTouchEnd={filterSession === "all" ? handleTouchEnd : undefined}
               >
@@ -455,45 +505,33 @@ function PlaceManagement() {
                       onDragStart={(e) => handleDragStart(e, fullIdx)}
                       onDragOver={(e) => handleDragOver(e, fullIdx)}
                       onDragEnd={handleDragEnd}
-                      className={`
-                        flex items-center gap-2 sm:gap-3 px-3 sm:px-5 py-3 sm:py-3.5 min-w-0 transition-all duration-150 select-none
-                        ${
-                          isBeingDragged
-                            ? "bg-slate-800/90 border-y-2 border-emerald-500/80 scale-[1.01] shadow-2xl z-20 opacity-95"
-                            : "hover:bg-slate-800/50"
-                        }
-                      `}
+                      className={`flex items-center gap-2 sm:gap-3 px-3 sm:px-5 py-3 min-w-0 transition select-none ${
+                        isBeingDragged
+                          ? "bg-[#2D3A4A] border-y-2 border-[#F0C979] z-20"
+                          : "hover:bg-[#223347]/60"
+                      }`}
                     >
-                      {/* Touch / Mouse Drag Handle */}
                       <div
                         onTouchStart={(e) => filterSession === "all" && handleTouchStart(e, fullIdx)}
                         title={filterSession === "all" ? t("places.drag_hint") : t("places.all_sessions")}
                         className={`p-1 -ml-1 rounded-lg shrink-0 transition-colors ${
                           filterSession === "all"
-                            ? "cursor-grab active:cursor-grabbing text-slate-500 hover:text-emerald-400 touch-none"
-                            : "text-slate-600 cursor-not-allowed opacity-40"
+                            ? "cursor-grab active:cursor-grabbing text-[#92A5BD] hover:text-[#F0C979] touch-none"
+                            : "text-[#2B3D52] cursor-not-allowed"
                         }`}
                       >
                         <GripVertical size={18} />
                       </div>
 
-                      {/* Interactive Priority Number Badge (Click to Jump Directly) */}
                       <button
                         type="button"
                         onClick={() => openMoveModal(place, fullIdx)}
                         title={`${t("places.move_to")} (Click to move anywhere)`}
-                        className="
-                          min-w-[28px] sm:min-w-[32px] h-7 px-1.5 rounded-lg
-                          bg-slate-800/90 hover:bg-emerald-600/30 hover:border-emerald-500/50
-                          border border-slate-700/70 text-slate-300 hover:text-emerald-300
-                          font-bold text-xs flex items-center justify-center gap-0.5
-                          transition-all active:scale-95 shrink-0 shadow-sm
-                        "
+                        className="min-w-[30px] h-7 px-1.5 rounded-lg bg-[#142439] hover:bg-[#2D3A4A] border border-[#40516A] text-[#F0C979] font-bold text-xs flex items-center justify-center shrink-0 tabular-nums cursor-pointer"
                       >
-                        <span>{fullIdx + 1}</span>
+                        {fullIdx + 1}
                       </button>
 
-                      {/* Name / Edit Input */}
                       {editingId === place.id ? (
                         <input
                           autoFocus
@@ -503,21 +541,19 @@ function PlaceManagement() {
                             if (e.key === "Enter") commitEdit(place);
                             if (e.key === "Escape") cancelEdit();
                           }}
-                          className="min-w-0 flex-1 bg-[#0f172a] border border-slate-600 rounded-lg px-2.5 sm:px-3 py-1.5 text-white text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                          className="fw-field min-w-0 flex-1 px-2.5 py-1.5 text-sm"
                         />
                       ) : (
                         <span
                           onClick={() => openMoveModal(place, fullIdx)}
-                          className="min-w-0 flex-1 text-white font-medium text-sm sm:text-base truncate cursor-pointer hover:text-emerald-300 transition-colors"
+                          className="min-w-0 flex-1 text-[#F5F7FA] font-medium text-sm truncate cursor-pointer hover:text-[#F0C979] transition"
                           title={place.name}
                         >
                           {place.name}
                         </span>
                       )}
 
-                      {/* Action buttons & 1-Click Session Badge */}
-                      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-                        {/* Session Toggle Badge */}
+                      <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
                         <button
                           type="button"
                           onClick={(e) => {
@@ -526,83 +562,82 @@ function PlaceManagement() {
                           }}
                           disabled={togglingId === place.id}
                           title={place.session === "evening" ? t("places.switch_to_morning") : t("places.switch_to_evening")}
-                          className={`
-                            px-2 sm:px-2.5 py-1 rounded-lg text-[11px] sm:text-xs font-bold transition-all flex items-center gap-1 shrink-0
-                            ${
-                              place.session === "evening"
-                                ? "bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 hover:border-amber-400 shadow-sm"
-                                : "bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/40 hover:border-sky-400 shadow-sm"
-                            }
-                            active:scale-95 cursor-pointer
-                          `}
+                          className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition flex items-center gap-1 shrink-0 border cursor-pointer ${
+                            place.session === "evening"
+                              ? "bg-[#352B1E] text-[#F5C478] border-[#635C40]/60"
+                              : "bg-[#2D3A4A] text-[#92DDBA] border-[#40516A]"
+                          }`}
                         >
-                          <span className="text-xs">{place.session === "evening" ? "🌇" : "🌅"}</span>
-                          <span>{place.session === "evening" ? t("places.evening") : t("places.morning")}</span>
+                          <span>{place.session === "evening" ? "🌇" : "🌅"}</span>
+                          <span className="hidden sm:inline">{place.session === "evening" ? t("places.evening") : t("places.morning")}</span>
                         </button>
 
                         {editingId === place.id ? (
                           <>
                             <button
+                              type="button"
                               onClick={() => commitEdit(place)}
                               disabled={saving}
                               title="Save name"
-                              className="w-7 h-7 flex items-center justify-center rounded-lg text-emerald-400 hover:bg-emerald-500/20 transition shrink-0"
+                              className="w-7 h-7 flex items-center justify-center rounded-lg text-[#92DDBA] hover:bg-[#2D3A4A] transition cursor-pointer"
                             >
                               <FiCheck size={14} />
                             </button>
                             <button
+                              type="button"
                               onClick={cancelEdit}
                               title="Cancel"
-                              className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-700 transition shrink-0"
+                              className="w-7 h-7 flex items-center justify-center rounded-lg text-[#C1CCDC] hover:bg-[#142439] transition cursor-pointer"
                             >
                               <FiX size={14} />
                             </button>
                           </>
                         ) : (
                           <button
+                            type="button"
                             onClick={() => startEdit(place)}
                             title="Rename"
-                            className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-700 transition shrink-0"
+                            className="w-7 h-7 flex items-center justify-center rounded-lg text-[#C1CCDC] hover:text-[#F5F7FA] hover:bg-[#2D3A4A] transition cursor-pointer"
                           >
                             <FiEdit2 size={13} />
                           </button>
                         )}
 
-                        {/* Quick Move To Position Button */}
                         <button
+                          type="button"
                           onClick={() => openMoveModal(place, fullIdx)}
                           title={t("places.move_to")}
-                          className="w-7 h-7 flex items-center justify-center rounded-lg text-emerald-400/80 hover:text-emerald-300 hover:bg-emerald-500/20 transition shrink-0"
+                          className="w-7 h-7 flex items-center justify-center rounded-lg text-[#F0C979] hover:bg-[#2D3A4A] transition cursor-pointer"
                         >
                           <FiCornerDownRight size={13} />
                         </button>
 
-                        {/* Move Up 1 Step */}
                         <button
+                          type="button"
                           onClick={() => moveUp(fullIdx)}
                           disabled={fullIdx === 0 || saving}
                           title="Move up 1"
-                          className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-700 disabled:opacity-20 disabled:cursor-not-allowed transition shrink-0"
+                          className="w-7 h-7 flex items-center justify-center rounded-lg text-[#C1CCDC] hover:bg-[#2D3A4A] disabled:opacity-25 transition cursor-pointer"
                         >
                           <FiArrowUp size={13} />
                         </button>
 
-                        {/* Move Down 1 Step */}
                         <button
+                          type="button"
                           onClick={() => moveDown(fullIdx)}
                           disabled={fullIdx === places.length - 1 || saving}
                           title="Move down 1"
-                          className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-700 disabled:opacity-20 disabled:cursor-not-allowed transition shrink-0"
+                          className="w-7 h-7 flex items-center justify-center rounded-lg text-[#C1CCDC] hover:bg-[#2D3A4A] disabled:opacity-25 transition cursor-pointer"
                         >
                           <FiArrowDown size={13} />
                         </button>
 
-                        {/* Delete */}
                         <button
+                          type="button"
                           onClick={() => handleDelete(place)}
                           disabled={saving}
                           title="Delete"
-                          className="w-7 h-7 flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 disabled:opacity-20 disabled:cursor-not-allowed transition shrink-0"
+                          className="w-7 h-7 flex items-center justify-center rounded-lg text-[#92A5BD] hover:text-[#F09B95] hover:bg-[#3B2329] disabled:opacity-25 transition cursor-pointer"
                         >
                           <FiTrash2 size={13} />
                         </button>
@@ -616,85 +651,74 @@ function PlaceManagement() {
         )}
       </div>
 
-      {places.length > 0 && (
-        <p className="mt-4 text-xs text-slate-500 text-center">
-          {t("places.drag_hint")}
-        </p>
-      )}
-
       {/* ── Direct "Move to Position" Modal ────────────────────────────── */}
       {moveModalPlace && (
-        <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4">
-          <div className="bg-[#182238] border border-slate-700/80 rounded-2xl p-5 sm:p-6 w-full max-w-sm shadow-2xl relative">
+        <div className="fixed inset-0 bg-black/70 backdrop-blur-[2px] flex items-center justify-center z-50 p-4">
+          <div className="bg-[#101A2A] border border-[#40516A] rounded-[20px] p-5 sm:p-6 w-full max-w-sm shadow-2xl relative">
             <button
+              type="button"
               onClick={() => setMoveModalPlace(null)}
-              className="absolute right-4 top-4 text-slate-400 hover:text-white p-1"
+              className="absolute right-4 top-4 text-[#C1CCDC] hover:text-[#F5F7FA] p-1 cursor-pointer"
             >
               ✕
             </button>
 
-            <div className="flex items-center gap-2 mb-2 text-emerald-400 text-sm font-semibold">
-              <FiMapPin size={16} />
+            <div className="flex items-center gap-2 mb-2 text-[#F0C979] text-xs font-semibold uppercase tracking-wider">
+              <FiMapPin size={14} />
               <span>{t("places.move_to")}</span>
             </div>
 
-            <h3 className="text-xl font-bold text-white mb-1 truncate">
+            <h3 className="text-xl font-semibold text-[#F5F7FA] mb-1 truncate">
               {moveModalPlace.name}
             </h3>
 
-            <p className="text-xs text-slate-400 mb-4">
+            <p className="text-xs text-[#C1CCDC] mb-4">
               தற்போதைய வரிசை:{" "}
-              <strong className="text-amber-400 font-bold">
+              <strong className="text-[#F0C979] font-bold">
                 #{moveModalPlace.currentIndex + 1}
               </strong>{" "}
               (மொத்தம்: {places.length} ஊர்கள்)
             </p>
 
-            {/* Quick One-Click Action Chips */}
             <div className="grid grid-cols-2 gap-2 mb-4">
               <button
                 type="button"
                 onClick={() => handleMoveToPosition(1)}
-                className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-emerald-600/30 hover:border-emerald-500/50 border border-slate-700 text-slate-200 hover:text-emerald-300 font-semibold text-xs transition active:scale-95 text-center flex items-center justify-center gap-1"
+                className="fw-btn-secondary px-3 py-2 rounded-xl text-xs text-center cursor-pointer"
               >
-                <span>{t("places.top")}</span>
+                {t("places.top")}
               </button>
 
               <button
                 type="button"
                 onClick={() => handleMoveToPosition(places.length)}
-                className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold transition active:scale-95 text-center flex items-center justify-center gap-1"
+                className="fw-btn-secondary px-3 py-2 rounded-xl text-xs text-center cursor-pointer"
               >
-                <span>{t("places.bottom")}</span>
+                {t("places.bottom")}
               </button>
 
               {moveModalPlace.currentIndex >= 5 && (
                 <button
                   type="button"
-                  onClick={() =>
-                    handleMoveToPosition(moveModalPlace.currentIndex + 1 - 5)
-                  }
-                  className="px-3 py-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs transition active:scale-95"
+                  onClick={() => handleMoveToPosition(moveModalPlace.currentIndex + 1 - 5)}
+                  className="fw-btn-secondary px-3 py-2 rounded-xl text-xs cursor-pointer"
                 >
-                  ⬆️ 5 இடங்கள் மேலே
+                  5 இடங்கள் மேலே
                 </button>
               )}
 
               {moveModalPlace.currentIndex <= places.length - 6 && (
                 <button
                   type="button"
-                  onClick={() =>
-                    handleMoveToPosition(moveModalPlace.currentIndex + 1 + 5)
-                  }
-                  className="px-3 py-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs transition active:scale-95"
+                  onClick={() => handleMoveToPosition(moveModalPlace.currentIndex + 1 + 5)}
+                  className="fw-btn-secondary px-3 py-2 rounded-xl text-xs cursor-pointer"
                 >
-                  ⬇️ 5 இடங்கள் கீழே
+                  5 இடங்கள் கீழே
                 </button>
               )}
             </div>
 
-            {/* Direct Number Input */}
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+            <label className="block text-[11px] uppercase tracking-wider font-semibold text-[#C1CCDC] mb-1.5">
               {t("places.move_to_position")} (1 - {places.length})
             </label>
 
@@ -707,8 +731,8 @@ function PlaceManagement() {
                 value={targetPos}
                 onChange={(e) => setTargetPos(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && handleMoveToPosition()}
-                placeholder="எ.கா: 2"
-                className="w-full bg-[#0f172a] border border-slate-600 rounded-xl px-4 py-2.5 text-white font-bold text-base text-center focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                placeholder="2"
+                className="fw-field w-full px-4 py-2.5 font-bold text-base text-center tabular-nums"
               />
             </div>
 
@@ -716,17 +740,17 @@ function PlaceManagement() {
               <button
                 type="button"
                 onClick={() => setMoveModalPlace(null)}
-                className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-sm font-semibold transition"
+                className="fw-btn-secondary px-4 py-2.5 rounded-xl text-sm cursor-pointer"
               >
                 {t("common.cancel")}
               </button>
               <button
                 type="button"
                 onClick={() => handleMoveToPosition()}
-                className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white text-sm font-bold shadow-lg shadow-emerald-950/40 transition flex items-center gap-1.5"
+                className="fw-btn-gold px-5 py-2.5 rounded-xl text-sm flex items-center gap-1.5 cursor-pointer"
               >
                 <span>{t("places.move")}</span>
-                <span>➔</span>
+                <span>→</span>
               </button>
             </div>
           </div>

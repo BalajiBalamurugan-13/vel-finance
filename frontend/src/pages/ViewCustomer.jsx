@@ -1,18 +1,21 @@
 import PageHeader from "../components/PageHeader";
-import { useEffect, useState, useMemo } from "react";
+import { useCallback, useEffect, useRef, useState, useMemo } from "react";
+import { toast } from "react-toastify";
 import {
   getCustomers,
   getCustomerDetails,
 } from "../services/customerService";
 import { getPlaces } from "../services/placeService";
+import { getCacheMeta, formatVerifiedTimeIst } from "../utils/clientCache";
+import DataFreshnessBadge from "../components/DataFreshnessBadge";
 import CustomerCard from "../components/Customer/CustomerCard";
 import CustomerProfileDrawer from "../components/Customer/CustomerProfileDrawer";
 import { useLanguage } from "../context/LanguageContext";
-import { FiMapPin } from "react-icons/fi";
 
 function ViewCustomer() {
   const { t } = useLanguage();
   const [customers, setCustomers] = useState([]);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [places, setPlaces] = useState([]);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -20,36 +23,74 @@ function ViewCustomer() {
   const [selectedCustomer, setSelectedCustomer] = useState(null);
   const [customerDetails, setCustomerDetails] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [verifiedAt, setVerifiedAt] = useState(null);
   const [loadError, setLoadError] = useState(null);
+  const hasLoadedRef = useRef(false);
+  const listRequestIdRef = useRef(0);
+  const profileRequestIdRef = useRef(0);
 
-  async function loadCustomers() {
-    setLoading(true);
+  const loadCustomers = useCallback(async (forceRefresh = false) => {
+    const reqId = ++listRequestIdRef.current;
+    if (!hasLoadedRef.current) {
+      setLoading(true);
+    }
+    setRefreshing(true);
     setLoadError(null);
     try {
-      const data = await getCustomers();
+      const data = await getCustomers({ forceRefresh });
+      if (reqId !== listRequestIdRef.current) return;
       setCustomers(Array.isArray(data) ? data : []);
+      hasLoadedRef.current = true;
+      setHasLoaded(true);
+      setVerifiedAt(
+        getCacheMeta("customers:list")?.verifiedAt || new Date().toISOString()
+      );
     } catch (err) {
+      if (reqId !== listRequestIdRef.current) return;
       console.error("Failed to load customers:", err);
-      setLoadError("Failed to load customers. Please check your connection and retry.");
+      setLoadError("load_failed");
     } finally {
-      setLoading(false);
+      if (reqId === listRequestIdRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
-  }
-
-  useEffect(() => {
-    loadCustomers();
-    getPlaces().then((data) => setPlaces(Array.isArray(data) ? data : [])).catch(() => setPlaces([]));
   }, []);
 
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      loadCustomers(false);
+    }, 0);
+    getPlaces()
+      .then((data) => {
+        if (Array.isArray(data)) setPlaces(data);
+      })
+      .catch(() => {
+        // Keep any already-loaded places rather than wiping dropdown on transient error
+      });
+    return () => clearTimeout(timer);
+  }, [loadCustomers]);
+
   async function openCustomer(customerId, showLoading = true) {
+    const reqId = ++profileRequestIdRef.current;
     setSelectedCustomer(customerId);
 
     if (showLoading) {
       setCustomerDetails(null);
     }
 
-    const data = await getCustomerDetails(customerId);
-    setCustomerDetails(data);
+    try {
+      const data = await getCustomerDetails(customerId);
+      if (reqId !== profileRequestIdRef.current) return;
+      setCustomerDetails(data);
+    } catch (err) {
+      if (reqId !== profileRequestIdRef.current) return;
+      console.error("Failed to load customer details:", err);
+      toast.error(
+        t("customers.details_load_failed", "Failed to load customer details.")
+      );
+    }
   }
 
   const counts = {
@@ -63,6 +104,7 @@ function ViewCustomer() {
     closed: customers.filter((c) => c.is_closed).length,
     pending: customers.filter((c) => !c.loan_given).length,
   };
+  const countsUnknown = !hasLoaded && Boolean(loadError);
 
   const filteredCustomers = useMemo(() => {
     return customers.filter((customer) => {
@@ -115,40 +157,56 @@ function ViewCustomer() {
 
   return (
     <div>
-      <PageHeader
-        title={t("customers.title")}
-        subtitle={t("customers.subtitle")}
-      />
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2.5">
+        <PageHeader
+          title={t("customers.title")}
+          subtitle={t("customers.subtitle")}
+        />
+        <DataFreshnessBadge
+          verifiedAt={verifiedAt}
+          refreshing={refreshing}
+          onRefresh={() => loadCustomers(true)}
+        />
+      </div>
+
+      {/* Non-destructive stale data banner when a refresh fails after initial load */}
+      {loadError && hasLoaded && (
+        <div
+          role="alert"
+          className="mt-4 rounded-xl border border-[#635C40] bg-[#2E281B] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-[#F5C478]"
+        >
+          <span>
+            {t(
+              "customers.stale_warning",
+              "Could not refresh. Showing last loaded data."
+            )}
+            {verifiedAt ? ` (${formatVerifiedTimeIst(verifiedAt)})` : ""}
+          </span>
+          <button
+            type="button"
+            onClick={() => loadCustomers(true)}
+            className="fw-btn-secondary px-3 py-1.5 rounded-lg text-xs cursor-pointer"
+          >
+            {t("customers.retry", "Retry")}
+          </button>
+        </div>
+      )}
 
       {/* Search & Place Filter */}
-      <div className="mt-8 mb-4 flex flex-col sm:flex-row gap-3">
+      <div className="mt-5 mb-4 flex flex-col sm:flex-row gap-2.5">
         <div className="flex-1 relative">
           <input
             type="text"
             placeholder={t("customers.search_placeholder")}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="
-              w-full
-              bg-[#0f172a]
-              border
-              border-slate-700/80
-              rounded-xl
-              px-5
-              py-3.5
-              text-white
-              placeholder:text-slate-500
-              focus:outline-none
-              focus:ring-2
-              focus:ring-emerald-500
-              focus:border-transparent
-              transition-all
-            "
+            className="fw-field w-full px-4 py-3 text-sm min-h-[44px]"
           />
           {search && (
             <button
+              type="button"
               onClick={() => setSearch("")}
-              className="absolute right-4 top-1/2 -translate-y-1/2 text-xs text-slate-400 hover:text-white"
+              className="absolute right-3.5 top-1/2 -translate-y-1/2 text-xs text-[#92A5BD] hover:text-[#F5F7FA] cursor-pointer"
             >
               ✕
             </button>
@@ -160,9 +218,9 @@ function ViewCustomer() {
           <select
             value={selectedPlace}
             onChange={(e) => setSelectedPlace(e.target.value)}
-            className="w-full bg-[#0f172a] border border-slate-700/80 rounded-xl px-4 py-3.5 text-white font-medium text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 transition-all cursor-pointer"
+            className="fw-field w-full px-4 py-3 font-medium text-sm min-h-[44px] cursor-pointer"
           >
-            <option value="all">📍 {t("customers.all_places")}</option>
+            <option value="all">{t("customers.all_places")}</option>
             {places.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
@@ -174,56 +232,73 @@ function ViewCustomer() {
       </div>
 
       {/* Status Filter Tabs */}
-      <div className="flex gap-2 overflow-x-auto pb-2 scrollbar-none mb-6">
+      <div className="flex gap-1.5 overflow-x-auto pb-2 scrollbar-none mb-5">
         {[
-          { key: "all", label: t("customers.all"), count: counts.all, color: "text-slate-300" },
-          { key: "active", label: t("customers.active"), count: counts.active, color: "text-emerald-400" },
-          { key: "completed", label: t("customers.completed"), count: counts.completed, color: "text-sky-400" },
-          { key: "closed", label: t("customers.closed"), count: counts.closed, color: "text-slate-400" },
-          { key: "pending", label: t("customers.pending"), count: counts.pending, color: "text-amber-400" },
+          { key: "all", label: t("customers.all"), count: counts.all, color: "text-[#C1CCDC]" },
+          { key: "active", label: t("customers.active"), count: counts.active, color: "text-[#92DDBA]" },
+          { key: "completed", label: t("customers.completed"), count: counts.completed, color: "text-[#F0C979]" },
+          { key: "closed", label: t("customers.closed"), count: counts.closed, color: "text-[#92A5BD]" },
+          { key: "pending", label: t("customers.pending"), count: counts.pending, color: "text-[#F5C478]" },
         ].map((tab) => (
           <button
             key={tab.key}
+            type="button"
             onClick={() => setStatusFilter(tab.key)}
-            className={`
-              flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-all border
-              ${
-                statusFilter === tab.key
-                  ? "bg-slate-800 text-white border-slate-600 shadow-sm"
-                  : "bg-[#0f172a] text-slate-400 border-slate-800 hover:border-slate-700 hover:text-slate-200"
-              }
-            `}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-semibold whitespace-nowrap transition border cursor-pointer ${
+              statusFilter === tab.key
+                ? "bg-[#2D3A4A] text-[#F0C979] border-[#635C40]"
+                : "bg-[#182434] text-[#C1CCDC] border-[#2B3D52] hover:border-[#40516A]"
+            }`}
           >
             <span>{tab.label}</span>
             <span
-              className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
-                statusFilter === tab.key ? "bg-slate-700 text-white" : "bg-slate-900 " + tab.color
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${
+                statusFilter === tab.key ? "bg-[#142439] text-[#F0C979]" : "bg-[#142439] " + tab.color
               }`}
+              title={
+                countsUnknown
+                  ? t(
+                      "customers.counts_unavailable",
+                      "Counts are unavailable until data loads."
+                    )
+                  : undefined
+              }
             >
-              {loading ? "..." : tab.count}
+              {loading && !hasLoaded ? "..." : countsUnknown ? "—" : tab.count}
             </span>
           </button>
         ))}
       </div>
 
       {/* Customer List */}
-      <div className="space-y-3">
-        {loading ? (
-          <div className="flex flex-col items-center justify-center py-20 bg-[#0f172a]/50 rounded-2xl border border-slate-800/80">
-            <div className="w-10 h-10 border-4 border-emerald-500/20 border-t-emerald-500 rounded-full animate-spin mb-3"></div>
-            <p className="text-slate-400 text-sm font-medium">
+      <div className="space-y-2.5">
+        {loading && !hasLoaded ? (
+          <div className="flex flex-col items-center justify-center py-20 fw-card">
+            <div className="w-9 h-9 border-2 border-[#F0C979] border-t-transparent rounded-full animate-spin mb-3" />
+            <p className="text-[#C1CCDC] text-sm font-medium">
               {t("customers.loading_customers") || "Loading customers..."}
             </p>
           </div>
-        ) : loadError ? (
-          <div className="text-center py-16 bg-[#0f172a]/50 rounded-2xl border border-slate-800/80 space-y-3">
-            <p className="text-rose-400 font-medium">{loadError}</p>
+        ) : loadError && !hasLoaded ? (
+          <div className="text-center py-16 fw-card space-y-3" role="alert">
+            <p className="text-[#F09B95] font-medium text-sm">
+              {t(
+                "customers.load_failed",
+                "Failed to load customers. Please check your connection and retry."
+              )}
+            </p>
+            <p className="text-[#92A5BD] text-xs">
+              {t(
+                "customers.counts_unavailable",
+                "Counts are unavailable until data loads."
+              )}
+            </p>
             <button
               type="button"
-              onClick={loadCustomers}
-              className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-sm font-medium border border-slate-700 transition-all cursor-pointer"
+              onClick={() => loadCustomers(true)}
+              className="fw-btn-secondary px-4 py-2 rounded-xl text-sm cursor-pointer"
             >
-              Retry
+              {t("customers.retry", "Retry")}
             </button>
           </div>
         ) : sortedCustomers.length > 0 ? (
@@ -235,7 +310,7 @@ function ViewCustomer() {
             />
           ))
         ) : (
-          <div className="text-center text-gray-400 py-16 bg-[#0f172a]/50 rounded-2xl border border-slate-800/80">
+          <div className="text-center text-[#92A5BD] py-16 fw-card text-sm">
             {t("customers.no_customers")}
           </div>
         )}
@@ -250,7 +325,7 @@ function ViewCustomer() {
         }}
         customer={customerDetails}
         refreshCustomer={openCustomer}
-        refreshCustomers={loadCustomers}
+        refreshCustomers={() => loadCustomers(true)}
         hasPrevCustomer={!!prevCustomer}
         hasNextCustomer={!!nextCustomer}
         onPrevCustomer={() => prevCustomer && openCustomer(prevCustomer.customer_id)}

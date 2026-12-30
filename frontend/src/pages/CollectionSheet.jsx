@@ -8,15 +8,9 @@ import { FiPrinter, FiRefreshCw, FiCalendar, FiUsers, FiMapPin, FiCheckSquare } 
 import { useLanguage } from "../context/LanguageContext";
 import logoWatermark from "../assets/Vel finance logo white.png";
 import { calculateDLDailyInstallment } from "../utils/loanCalculations";
+import { getIstTodayStr } from "../utils/dateUtils";
 
 // ─── Date Utilities ────────────────────────────────────────────────────────
-
-function toInputDate(date) {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
 
 function toDisplayDate(isoStr) {
   if (!isoStr) return "";
@@ -167,7 +161,7 @@ function PrintRow({ item }) {
 
 function CollectionSheet() {
   const { t } = useLanguage();
-  const today = toInputDate(new Date());
+  const today = getIstTodayStr();
   const [selectedDate, setSelectedDate] = useState(today);
   const [selectedSession, setSelectedSession] = useState("all"); // "all" | "morning" | "evening"
   const [rawCustomers, setRawCustomers] = useState([]);
@@ -209,11 +203,11 @@ function CollectionSheet() {
   // 1. loan_given === true
   // 2. balance > 0
   // 3. not closed
-  // 4. loan_date must be on or before selectedDate (exclude future loans)
+  // 4. D+1 eligibility: loan_date must be strictly before selectedDate (matches Daily Collection)
   const customers = useMemo(() => {
     return rawCustomers.filter((c) => {
       if (!c.loan_given || c.is_closed || Number(c.balance) <= 0) return false;
-      if (c.loan_date && c.loan_date > selectedDate) return false;
+      if (c.loan_date && c.loan_date.slice(0, 10) >= selectedDate) return false;
       return true;
     });
   }, [rawCustomers, selectedDate]);
@@ -266,61 +260,60 @@ function CollectionSheet() {
   return (
     <>
       {/* SCREEN UI */}
-      <div className="no-print max-w-2xl mx-auto px-5 py-6 pb-10">
+      <div className="no-print max-w-xl mx-auto pb-10">
         <PageHeader
+          eyebrow={t("fieldwork.operations", "Operations")}
           title={t("collection_sheet.title")}
           subtitle={t("collection_sheet.subtitle")}
         />
 
-        <div className="bg-[#182238] border border-slate-800 rounded-2xl p-6 shadow-xl space-y-6">
-
+        <div className="fw-card p-5 sm:p-6 space-y-5">
           {/* Quick Entry Link */}
           <Link
             to="/daily-collection"
-            className="w-full flex items-center justify-center gap-2 bg-emerald-600/20 hover:bg-emerald-600/30 active:scale-[0.98] rounded-xl py-3 px-4 font-bold text-emerald-400 border border-emerald-500/40 transition-all text-sm shadow-md"
+            className="fw-btn-secondary w-full flex items-center justify-center gap-2 rounded-xl py-3 px-4 text-sm text-[#F0C979]"
           >
             <FiCheckSquare size={17} />
             <span>{t("collection_sheet.quick_entry_mode")}</span>
           </Link>
 
           <div>
-            <label className="flex items-center gap-2 text-sm font-medium text-slate-300 mb-2">
-              <FiCalendar size={15} />
+            <label className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-[#C1CCDC] mb-1.5">
+              <FiCalendar size={14} className="text-[#F0C979]" />
               {t("collection_sheet.date")}
             </label>
             <input
               type="date"
               value={selectedDate}
               onChange={(e) => setSelectedDate(e.target.value)}
-              className="w-full bg-[#0f172a] border border-slate-700/80 rounded-xl px-4 py-3.5 text-white color-scheme-dark focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all"
+              className="fw-field w-full px-4 py-3 text-sm color-scheme-dark min-h-[44px]"
             />
           </div>
 
           {/* Session Selector Pills */}
           <div>
-            <label className="flex items-center gap-2 text-sm font-medium text-slate-300 mb-2">
-              <span>⏰</span>
-              {t("collection_sheet.session") || "நேரம்"}
+            <label className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-[#C1CCDC] mb-1.5">
+              {t("collection_sheet.session") || "Session"}
             </label>
             <div className="grid grid-cols-3 gap-2">
               <button
                 type="button"
                 onClick={() => setSelectedSession("all")}
-                className={`py-2.5 px-3 rounded-xl text-xs font-semibold border transition-all text-center ${
+                className={`py-2.5 px-3 rounded-xl text-xs font-semibold border transition text-center cursor-pointer ${
                   selectedSession === "all"
-                    ? "bg-slate-700 text-white border-slate-500 shadow-md font-bold"
-                    : "bg-[#0f172a] text-slate-400 border-slate-700/80 hover:text-white"
+                    ? "bg-[#2D3A4A] text-[#F0C979] border-[#635C40]"
+                    : "bg-[#172536] text-[#C1CCDC] border-[#2B3D52] hover:border-[#40516A]"
                 }`}
               >
-                📋 {t("collection_sheet.all_sessions")}
+                {t("collection_sheet.all_sessions")}
               </button>
               <button
                 type="button"
                 onClick={() => setSelectedSession("morning")}
-                className={`py-2.5 px-3 rounded-xl text-xs font-semibold border transition-all text-center ${
+                className={`py-2.5 px-3 rounded-xl text-xs font-semibold border transition text-center cursor-pointer ${
                   selectedSession === "morning"
-                    ? "bg-sky-600 text-white border-sky-400 shadow-md shadow-sky-950 font-bold"
-                    : "bg-[#0f172a] text-sky-400 border-sky-900/50 hover:bg-sky-950/30"
+                    ? "bg-[#2D3A4A] text-[#F0C979] border-[#635C40]"
+                    : "bg-[#172536] text-[#C1CCDC] border-[#2B3D52] hover:border-[#40516A]"
                 }`}
               >
                 {t("collection_sheet.morning")}
@@ -328,10 +321,10 @@ function CollectionSheet() {
               <button
                 type="button"
                 onClick={() => setSelectedSession("evening")}
-                className={`py-2.5 px-3 rounded-xl text-xs font-semibold border transition-all text-center ${
+                className={`py-2.5 px-3 rounded-xl text-xs font-semibold border transition text-center cursor-pointer ${
                   selectedSession === "evening"
-                    ? "bg-amber-600 text-white border-amber-400 shadow-md shadow-amber-950 font-bold"
-                    : "bg-[#0f172a] text-amber-400 border-amber-900/50 hover:bg-amber-950/30"
+                    ? "bg-[#2D3A4A] text-[#F0C979] border-[#635C40]"
+                    : "bg-[#172536] text-[#C1CCDC] border-[#2B3D52] hover:border-[#40516A]"
                 }`}
               >
                 {t("collection_sheet.evening")}
@@ -340,23 +333,23 @@ function CollectionSheet() {
           </div>
 
           {!loading && !error && (
-            <div className="space-y-2">
-              <div className="flex items-center gap-2 text-sm text-slate-400">
-                <FiUsers size={15} />
-                <span>
-                  <span className="text-emerald-400 font-semibold">{filteredCustomers.length}</span>{" "}
+            <div className="space-y-2 border-t border-[#2B3D52] pt-4">
+              <div className="flex items-center gap-2 text-sm text-[#C1CCDC]">
+                <FiUsers size={15} className="text-[#F0C979]" />
+                <span className="tabular-nums">
+                  <span className="text-[#F5F7FA] font-semibold">{filteredCustomers.length}</span>{" "}
                   {t("collection_sheet.total_active")} &middot;{" "}
-                  <span className="text-emerald-400 font-semibold">{pages.length}</span>{" "}
+                  <span className="text-[#F0C979] font-semibold">{pages.length}</span>{" "}
                   {t("collection_sheet.page")}
                 </span>
               </div>
               {filteredPlaces.length > 0 && (
-                <div className="flex items-center gap-2 text-sm text-slate-400">
-                  <FiMapPin size={15} />
-                  <span>
-                    <span className="text-sky-400 font-semibold">{filteredPlaces.length}</span> {t("collection_sheet.places_count")}
+                <div className="flex items-center gap-2 text-sm text-[#C1CCDC]">
+                  <FiMapPin size={15} className="text-[#92DDBA]" />
+                  <span className="tabular-nums">
+                    <span className="text-[#92DDBA] font-semibold">{filteredPlaces.length}</span> {t("collection_sheet.places_count")}
                     {unassignedCount > 0 && (
-                      <span className="text-amber-400"> &middot; {unassignedCount} unassigned</span>
+                      <span className="text-[#F5C478]"> &middot; {unassignedCount} unassigned</span>
                     )}
                   </span>
                 </div>
@@ -365,31 +358,32 @@ function CollectionSheet() {
           )}
 
           {loading && (
-            <div className="flex items-center gap-3 text-slate-400 text-sm py-2">
-              <div className="w-5 h-5 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
+            <div className="flex items-center gap-3 text-[#C1CCDC] text-sm py-2">
+              <div className="w-5 h-5 border-2 border-[#F0C979] border-t-transparent rounded-full animate-spin" />
               {t("collection_sheet.loading")}
             </div>
           )}
 
           {error && (
-            <div className="bg-rose-500/10 border border-rose-500/30 rounded-xl p-4 flex items-start justify-between gap-4">
-              <p className="text-rose-400 text-sm">{error}</p>
-              <button onClick={loadData} className="flex items-center gap-1.5 text-xs text-rose-400 hover:text-rose-300 font-semibold shrink-0 transition">
+            <div className="bg-[#3B2329] border border-[#F09B95]/50 rounded-xl p-4 flex items-start justify-between gap-4">
+              <p className="text-[#F5C2BE] text-sm">{error}</p>
+              <button type="button" onClick={loadData} className="flex items-center gap-1.5 text-xs text-[#F5C2BE] hover:text-[#F5F7FA] font-semibold shrink-0 transition cursor-pointer">
                 <FiRefreshCw size={13} /> Retry
               </button>
             </div>
           )}
 
           {!loading && !error && customers.length === 0 && (
-            <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-4">
-              <p className="text-amber-400 text-sm">No active customers available for this collection sheet.</p>
+            <div className="bg-[#2E281B] border border-[#635C40]/60 rounded-xl p-4">
+              <p className="text-[#F5C478] text-sm">No active customers available for this collection sheet.</p>
             </div>
           )}
 
           <button
+            type="button"
             onClick={handlePrint}
             disabled={loading || !!error || customers.length === 0}
-            className="w-full flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 disabled:text-slate-500 disabled:cursor-not-allowed active:scale-[0.98] rounded-xl py-3.5 font-semibold text-white shadow-lg shadow-emerald-950/40 transition-all"
+            className="fw-btn-gold w-full min-h-[48px] flex items-center justify-center gap-2 rounded-xl py-3.5 text-sm cursor-pointer"
           >
             <FiPrinter size={18} />
             {t("collection_sheet.print")}

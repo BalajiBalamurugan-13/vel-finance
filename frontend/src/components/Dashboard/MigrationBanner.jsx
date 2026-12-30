@@ -39,31 +39,24 @@ function MigrationBanner({ onMigrationComplete, currentBalance }) {
 
   return (
     <>
-      <div className="bg-amber-900/20 border border-amber-500/30 rounded-2xl p-5 mb-6">
+      <div className="bg-[#2E281B] border border-[#635C40] rounded-[18px] p-5 mb-6">
         <div className="flex items-start gap-3">
-          <span className="text-2xl mt-0.5">⚠️</span>
-
           <div className="flex-1 min-w-0">
-            <h3 className="text-lg font-bold text-amber-300">
+            <h3 className="text-base font-semibold text-[#F5C478]">
               Migration In Progress
             </h3>
 
-            <p className="text-slate-300 text-sm mt-2 leading-relaxed">
+            <p className="text-[#C1CCDC] text-sm mt-2 leading-relaxed">
               Existing customers are being migrated from the physical notebook.
               Available Cash is currently showing a distorted value because
               the system is counting historical loans as current cash outflows.
             </p>
 
-            <p className="text-slate-400 text-sm mt-2 leading-relaxed">
-              Once all customers have been migrated and their balances
-              match the physical notebook, press the button below to
-              finalize the migration and begin normal operations.
-            </p>
-
             <button
+              type="button"
               onClick={() => setShowConfirm(true)}
               disabled={loading}
-              className="mt-4 px-5 py-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-semibold transition-all duration-200 active:scale-[0.98] shadow-md"
+              className="fw-btn-gold mt-4 px-5 py-2.5 rounded-xl text-sm cursor-pointer"
             >
               Complete Initial Migration
             </button>

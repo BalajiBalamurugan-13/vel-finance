@@ -3,22 +3,17 @@ function StatusBanner({ status }) {
 
   return (
     <div
-      className={`
-        rounded-xl
-        px-4
-        py-3
-        lg:p-4
-        font-medium
-        text-sm
-        lg:text-base
-        ${
-          online
-            ? "bg-green-900/40 text-green-400"
-            : "bg-red-900/40 text-red-400"
-        }
-      `}
+      className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold ${
+        online
+          ? "bg-[#2D3A4A] border-[#40516A] text-[#92DDBA]"
+          : "bg-[#3B2329] border-[#F09B95]/40 text-[#F09B95]"
+      }`}
     >
-      {online ? "🟢 Online Mode" : "🔴 Offline Mode"}
+      <span
+        className={`w-2 h-2 rounded-full ${online ? "bg-[#92DDBA]" : "bg-[#F09B95]"}`}
+        aria-hidden="true"
+      />
+      <span>{online ? "Online" : "Offline"}</span>
     </div>
   );
 }

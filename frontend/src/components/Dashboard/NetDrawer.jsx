@@ -22,93 +22,55 @@ function NetDrawer({
             subtitle={today}
         >
 
-            <div className="space-y-6 mt-8">
+      <div className="space-y-4 mt-4">
+        <div className="fw-card p-4 flex justify-between items-center">
+          <span className="text-[#C1CCDC] text-sm">
+            {t("dashboard.collected_today")}
+          </span>
+          <span className="text-2xl font-semibold text-[#92DDBA] tabular-nums">
+            ₹{(summary?.total_collected || 0).toLocaleString("en-IN")}
+          </span>
+        </div>
 
-                <div className="bg-slate-900 border border-slate-700 rounded-xl p-5">
+        <div className="fw-card p-4 flex justify-between items-center">
+          <span className="text-[#C1CCDC] text-sm">
+            {t("dashboard.expense_today")}
+          </span>
+          <span className="text-2xl font-semibold text-[#F5C478] tabular-nums">
+            ₹{(summary?.total_expense || 0).toLocaleString("en-IN")}
+          </span>
+        </div>
 
-                    <div className="flex justify-between items-center">
+        <div
+          className={`rounded-[18px] p-7 text-center border mt-4 ${
+            net >= 0
+              ? "border-[#635C40] bg-[#182434]"
+              : "border-[#F09B95]/50 bg-[#3B2329]"
+          }`}
+        >
+          <p className="text-[#C1CCDC] text-sm uppercase tracking-wider font-semibold">
+            {net >= 0 ? t("dashboard.net_today") : "இன்றைய நஷ்டம்"}
+          </p>
 
-                        <span className="text-gray-400">
-                            💰 {t("dashboard.collected_today")}
-                        </span>
+          <h1
+            className={`text-4xl font-semibold mt-3 tabular-nums ${
+              net >= 0 ? "text-[#F0C979]" : "text-[#F09B95]"
+            }`}
+          >
+            ₹{Math.abs(net).toLocaleString("en-IN")}
+          </h1>
 
-                        <span className="text-2xl font-bold text-green-400">
-                            ₹{(summary?.total_collected || 0).toLocaleString("en-IN")}
-                        </span>
-
-                    </div>
-
-                </div>
-
-                <div className="bg-slate-900 border border-slate-700 rounded-xl p-5">
-
-                    <div className="flex justify-between items-center">
-
-                        <span className="text-gray-400">
-                            💸 {t("dashboard.expense_today")}
-                        </span>
-
-                        <span className="text-2xl font-bold text-red-400">
-                            ₹{(summary?.total_expense || 0).toLocaleString("en-IN")}
-                        </span>
-
-                    </div>
-
-                </div>
-                <hr className="border-slate-700 my-10" />
-
-                <div
-                    className={`
-                        rounded-xl
-                        p-8
-                        text-center
-                        border
-                        ${
-                            net >= 0
-                                ? "border-green-500 bg-green-500/10"
-                                : "border-red-500 bg-red-500/10"
-                        }
-                    `}
-                >
-
-                    <p className="text-gray-400 text-lg">
-                        {net >= 0 ? t("dashboard.net_today") : "இன்றைய நஷ்டம்"}
-                    </p>
-
-                    <h1
-                        className={`
-                            text-4xl md:text-5xl
-                            font-bold
-                            mt-4
-                            ${
-                                net >= 0
-                                    ? "text-green-400"
-                                    : "text-red-400"
-                            }
-                        `}
-                    >
-                        ₹{Math.abs(net).toLocaleString("en-IN")}
-                    </h1>
-
-                    <p
-                        className={`
-                            mt-4
-                            font-medium
-                            ${
-                                net >= 0
-                                    ? "text-green-300"
-                                    : "text-red-300"
-                            }
-                        `}
-                    >
-                        {net >= 0
-                            ? "🟢 நிகர வரவு லாபத்தில் உள்ளது"
-                            : "🔴 நிகர வரவு குறைவில் உள்ளது"}
-                    </p>
-
-                </div>
-
-            </div>
+          <p
+            className={`mt-3 text-xs font-medium ${
+              net >= 0 ? "text-[#92DDBA]" : "text-[#F5C2BE]"
+            }`}
+          >
+            {net >= 0
+              ? "நிகர வரவு சாதகமாக உள்ளது"
+              : "நிகர வரவு குறைவில் உள்ளது"}
+          </p>
+        </div>
+      </div>
 
         </DetailDrawer>
 

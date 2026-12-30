@@ -1,20 +1,20 @@
 import logoImg from "../assets/Vel finance logo white.png";
 
-function Logo() {
+function Logo({ compact = false }) {
   return (
-    <div className="flex items-center gap-3">
+    <div className="flex items-center gap-2.5 min-w-0">
       <img
         src={logoImg}
         alt="VEL Finance"
-        className="w-10 h-10 object-contain shrink-0 filter drop-shadow-[0_0_10px_rgba(245,158,11,0.85)] drop-shadow-[0_0_20px_rgba(234,179,8,0.5)] transition-all duration-300 hover:drop-shadow-[0_0_15px_rgba(245,158,11,1)]"
+        className={`${compact ? "w-8 h-8" : "w-9 h-9"} object-contain shrink-0`}
       />
-      <div>
-        <h1 className="text-xl font-bold tracking-tight text-white leading-tight">
-          VEL <span className="text-emerald-400">Finance</span>
-        </h1>
-        <p className="text-[11px] text-slate-400 font-medium tracking-wide">
-          Management System
-        </p>
+      <div className="min-w-0 leading-none">
+        <span className={`block font-bold tracking-tight text-[#F5F7FA] truncate ${compact ? "text-[15px]" : "text-[17px]"}`}>
+          VEL Finance
+        </span>
+        <span className="block text-[9px] font-semibold uppercase tracking-[0.2em] text-[#92A5BD] mt-1">
+          DL · Daily
+        </span>
       </div>
     </div>
   );

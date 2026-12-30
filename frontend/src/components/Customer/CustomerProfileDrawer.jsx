@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useMemo, useRef } from "react";
 import DetailDrawer from "../DetailDrawer";
 import { addPayment, updatePayment } from "../../services/transactionService";
 import { toast } from "react-toastify";
@@ -12,8 +12,9 @@ import {
 } from "../../services/customerService";
 import { getPlaces } from "../../services/placeService";
 import { useLanguage } from "../../context/LanguageContext";
-import logoWatermark from "../../assets/Vel finance logo white.png";
 import { calculateDLDailyInstallment } from "../../utils/loanCalculations";
+import { getIstTodayStr } from "../../utils/dateUtils";
+import { getOrCreateOperationKey, clearOperationKey } from "../../utils/idempotency";
 
 
 function CustomerProfileDrawer({
@@ -29,15 +30,13 @@ function CustomerProfileDrawer({
 })  {
     const { t } = useLanguage();
     const [amount, setAmount] = useState("");
-    const [paymentDate, setPaymentDate] = useState(
-        new Date().toISOString().split("T")[0]
-    );
+    const [paymentDate, setPaymentDate] = useState(() => getIstTodayStr());
+    const [submittingPayment, setSubmittingPayment] = useState(false);
+    const [closingLoan, setClosingLoan] = useState(false);
     const [showDeleteDialog, setShowDeleteDialog] = useState(false);
     const [showCloseLoanDialog, setShowCloseLoanDialog] = useState(false);
     const [showActivateModal, setShowActivateModal] = useState(false);
-    const [activateLoanDate, setActivateLoanDate] = useState(
-        new Date().toISOString().split("T")[0]
-    );
+    const [activateLoanDate, setActivateLoanDate] = useState(() => getIstTodayStr());
     const [activateDueDate, setActivateDueDate] = useState("");
     const [activating, setActivating] = useState(false);
     const [isEditing, setIsEditing] = useState(false);
@@ -59,6 +58,7 @@ function CustomerProfileDrawer({
     const [editTxAmount, setEditTxAmount] = useState("");
     const [editTxDate, setEditTxDate] = useState("");
     const [savingTx, setSavingTx] = useState(false);
+    const pendingOpKeysRef = useRef({});
 
     const sortedTransactions = useMemo(() => {
         const list = [...(customer?.transactions || [])];
@@ -95,12 +95,18 @@ function CustomerProfileDrawer({
             return;
         }
 
+        const updSlot = `upd_${transactionId}`;
+        const updSig = JSON.stringify({ t: transactionId, a: numAmt, d: editTxDate });
+        const updKey = getOrCreateOperationKey(pendingOpKeysRef, updSlot, updSig, updSlot);
+
         setSavingTx(true);
         try {
             await updatePayment(transactionId, {
                 amount_paid: numAmt,
                 payment_date: editTxDate,
+                operation_key: updKey,
             });
+            clearOperationKey(pendingOpKeysRef, updSlot);
             toast.success("Payment updated successfully!");
             setEditingTxId(null);
             await refreshCustomer(customer.customer_id, false);
@@ -109,7 +115,7 @@ function CustomerProfileDrawer({
             }
         } catch (err) {
             console.error(err);
-            toast.error(err.response?.data?.detail || "Failed to update payment.");
+            toast.error(err.response?.data?.detail || err.response?.data?.error || "Failed to update payment.");
         } finally {
             setSavingTx(false);
         }
@@ -157,7 +163,7 @@ function CustomerProfileDrawer({
                 headers={[]}
             >
 
-                <div className="py-20 text-center text-gray-400">
+                <div className="py-20 text-center text-[#92A5BD]">
 
                     Loading customer...
 
@@ -169,36 +175,51 @@ function CustomerProfileDrawer({
 
     }
     async function handlePayment() {
+        if (submittingPayment) return;
+        const numAmt = Number(amount);
 
-        if (!amount || Number(amount) <= 0) {
+        if (!numAmt || numAmt <= 0) {
             toast.warning("Please enter a valid amount.");
             return;
         }
-
-        try {
-
-            await addPayment({
-            customer_id: customer.customer_id,
-            amount_paid: Number(amount),
-            payment_date: paymentDate
-        });
-
-        // Reload latest customer details
-        await refreshCustomer(customer.customer_id, false);
-
-        setAmount("");
-        setPaymentDate(new Date().toISOString().split("T")[0]);
-        toast.success("Payment collected successfully!");
-        
-
-        } catch (error) {
-
-            console.error(error);
-
-            toast.error("Failed to collect payment.");
-
+        if (paymentDate > getIstTodayStr()) {
+            toast.warning("Future-dated payments are not allowed.");
+            return;
         }
 
+        const paySlot = `pay_${customer.customer_id}`;
+        const paySig = JSON.stringify({ c: customer.customer_id, a: numAmt, d: paymentDate });
+        const payKey = getOrCreateOperationKey(pendingOpKeysRef, paySlot, paySig, paySlot);
+
+        setSubmittingPayment(true);
+        try {
+            await addPayment({
+                customer_id: customer.customer_id,
+                amount_paid: numAmt,
+                payment_date: paymentDate,
+                operation_key: payKey,
+            });
+            clearOperationKey(pendingOpKeysRef, paySlot);
+
+            // Reload latest customer details & background list strictly after confirmation
+            await refreshCustomer(customer.customer_id, false);
+            if (refreshCustomers) {
+                await refreshCustomers();
+            }
+
+            setAmount("");
+            setPaymentDate(getIstTodayStr());
+            toast.success("Payment collected successfully!");
+        } catch (error) {
+            console.error(error);
+            toast.error(
+                error.response?.data?.detail ||
+                error.response?.data?.error ||
+                "Failed to collect payment."
+            );
+        } finally {
+            setSubmittingPayment(false);
+        }
     }
     async function handleDelete() {
 
@@ -224,10 +245,13 @@ function CustomerProfileDrawer({
 
     }
     async function handleCloseLoan() {
-
+        if (closingLoan) return;
+        const closeSlot = `close_${customer.customer_id}`;
+        const closeKey = getOrCreateOperationKey(pendingOpKeysRef, closeSlot, String(customer.customer_id), closeSlot);
+        setClosingLoan(true);
         try {
-
-            await closeLoan(customer.customer_id);
+            await closeLoan(customer.customer_id, closeKey);
+            clearOperationKey(pendingOpKeysRef, closeSlot);
 
             toast.success("Loan closed successfully!");
 
@@ -240,25 +264,26 @@ function CustomerProfileDrawer({
             if (refreshCustomers) {
                 await refreshCustomers();
             }
-
         } catch (error) {
-
             console.error(error);
-
             toast.error(
+                error.response?.data?.detail ||
                 error.response?.data?.error ||
                 "Failed to close loan."
             );
-
+        } finally {
+            setClosingLoan(false);
         }
-
     }
 
     async function handleReopenLoan() {
 
+        const reopenSlot = `reopen_${customer.customer_id}`;
+        const reopenKey = getOrCreateOperationKey(pendingOpKeysRef, reopenSlot, String(customer.customer_id), reopenSlot);
         try {
 
-            await reopenLoan(customer.customer_id);
+            await reopenLoan(customer.customer_id, reopenKey);
+            clearOperationKey(pendingOpKeysRef, reopenSlot);
 
             toast.success("Loan reopened successfully!");
 
@@ -275,6 +300,7 @@ function CustomerProfileDrawer({
             console.error(error);
 
             toast.error(
+                error.response?.data?.detail ||
                 error.response?.data?.error ||
                 "Failed to reopen loan."
             );
@@ -297,12 +323,24 @@ function CustomerProfileDrawer({
         setActivating(true);
         try {
 
-            const payload = {
+            const actSlot = `act_${customer.customer_id}`;
+            const actBase = {
                 loan_date: activateLoanDate,
                 ...(customer.type === "Furniture" ? { due_date: activateDueDate } : {})
             };
+            const actKey = getOrCreateOperationKey(
+                pendingOpKeysRef,
+                actSlot,
+                JSON.stringify({ c: customer.customer_id, ...actBase }),
+                actSlot
+            );
+            const payload = {
+                ...actBase,
+                operation_key: actKey,
+            };
 
             await activateLoan(customer.customer_id, payload);
+            clearOperationKey(pendingOpKeysRef, actSlot);
 
             toast.success("Loan activated successfully!");
 
@@ -346,10 +384,18 @@ function CustomerProfileDrawer({
                     : undefined,
                 loan_date:   editForm.loan_date || undefined,
             };
+            const updCustSlot = `custupd_${customer.customer_id}`;
+            const updCustKey = getOrCreateOperationKey(
+                pendingOpKeysRef,
+                updCustSlot,
+                JSON.stringify({ c: customer.customer_id, ...updatePayload }),
+                updCustSlot
+            );
             await updateCustomer(
                 customer.customer_id,
-                updatePayload
+                { ...updatePayload, operation_key: updCustKey }
             );
+            clearOperationKey(pendingOpKeysRef, updCustSlot);
 
             toast.success("Customer updated successfully!");
 
@@ -365,6 +411,7 @@ function CustomerProfileDrawer({
             console.error(error);
 
             toast.error(
+                error.response?.data?.detail ||
                 error.response?.data?.error ||
                 "Failed to update customer."
             );
@@ -395,45 +442,35 @@ function CustomerProfileDrawer({
     <div className="space-y-4">
         <div className="
             relative
-            bg-[#182238]
+            bg-[#182434]
             border
-            border-slate-800
+            border-[#2B3D52]
             rounded-2xl
             p-5
             shadow-lg
             overflow-hidden
         ">
-            {/* Subtle Centered Background Watermark with Golden Glow */}
-            <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-0" aria-hidden="true">
-                <div className="absolute w-52 h-52 rounded-full bg-amber-500/[0.08] blur-[50px] pointer-events-none" />
-                <img
-                    src={logoWatermark}
-                    alt=""
-                    className="w-56 h-56 max-w-[70%] max-h-[70%] object-contain opacity-[0.20] select-none pointer-events-none transform -translate-x-[4.5%] translate-y-[2%] filter drop-shadow-[0_0_25px_rgba(245,158,11,0.5)] drop-shadow-[0_0_50px_rgba(217,119,6,0.3)]"
-                />
-            </div>
-
             <div className="relative z-10 space-y-4">
 
             {/* Next / Previous Customer Navigation Bar */}
             {(hasPrevCustomer || hasNextCustomer) && (
-                <div className="flex items-center justify-between pb-3 border-b border-slate-700/60 text-xs">
+                <div className="flex items-center justify-between pb-3 border-b border-[#40516A] text-xs">
                     <button
                         type="button"
                         disabled={!hasPrevCustomer}
                         onClick={onPrevCustomer}
-                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-30 disabled:cursor-not-allowed text-slate-300 font-semibold transition"
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#223347] hover:bg-[#2D3A4A] disabled:opacity-30 disabled:cursor-not-allowed text-[#C1CCDC] font-semibold transition"
                     >
                         <span>{t("customers.prev_customer")}</span>
                     </button>
-                    <span className="text-slate-400 font-bold text-xs bg-slate-900 px-2 py-1 rounded">
+                    <span className="text-[#92A5BD] font-bold text-xs bg-[#142439] px-2 py-1 rounded">
                         #{customer.customer_id}
                     </span>
                     <button
                         type="button"
                         disabled={!hasNextCustomer}
                         onClick={onNextCustomer}
-                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-30 disabled:cursor-not-allowed text-slate-300 font-semibold transition"
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#223347] hover:bg-[#2D3A4A] disabled:opacity-30 disabled:cursor-not-allowed text-[#C1CCDC] font-semibold transition"
                     >
                         <span>{t("customers.next_customer")}</span>
                     </button>
@@ -441,8 +478,8 @@ function CustomerProfileDrawer({
             )}
 
             {/* Customer Details Header with Quick Edit button */}
-            <div className="flex items-center justify-between pb-2 border-b border-slate-700/60">
-                <span className="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+            <div className="flex items-center justify-between pb-2 border-b border-[#40516A]">
+                <span className="text-xs font-bold text-[#C1CCDC] uppercase tracking-wider flex items-center gap-1.5">
                     <span>👤</span>
                     <span>{t("customers.details") || "விவரங்கள்"}</span>
                 </span>
@@ -452,7 +489,7 @@ function CustomerProfileDrawer({
                         <button
                             type="button"
                             onClick={handleUpdateCustomer}
-                            className="flex items-center gap-1 px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold shadow-md active:scale-95 transition-all cursor-pointer"
+                            className="flex items-center gap-1 px-3 py-1 fw-btn-gold rounded-lg text-xs font-bold shadow-md active:scale-95 transition-all cursor-pointer"
                         >
                             <span>✓</span>
                             <span>{t("customers.save") || "Save"}</span>
@@ -471,7 +508,7 @@ function CustomerProfileDrawer({
                                     loan_date: customer.loan_date || ""
                                 });
                             }}
-                            className="flex items-center gap-1 px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 rounded-lg text-xs font-semibold active:scale-95 transition-all cursor-pointer"
+                            className="flex items-center gap-1 px-2.5 py-1 bg-[#223347] hover:bg-[#2D3A4A] text-[#C1CCDC] border border-[#40516A] rounded-lg text-xs font-semibold active:scale-95 transition-all cursor-pointer"
                         >
                             <span>✕</span>
                             <span>{t("customers.cancel") || "Cancel"}</span>
@@ -481,7 +518,7 @@ function CustomerProfileDrawer({
                     <button
                         type="button"
                         onClick={() => setIsEditing(true)}
-                        className="flex items-center gap-1.5 px-3 py-1 bg-sky-600/20 hover:bg-sky-600/30 text-sky-400 hover:text-white border border-sky-500/40 rounded-lg text-xs font-bold shadow-sm active:scale-95 transition-all cursor-pointer"
+                        className="flex items-center gap-1.5 px-3 py-1 bg-[#2D3A4A] hover:bg-[#31465E] text-[#F0C979] hover:text-[#F5F7FA] border border-[#635C40]/60 rounded-lg text-xs font-bold shadow-sm active:scale-95 transition-all cursor-pointer"
                         title="Edit Customer"
                     >
                         <span>✏️</span>
@@ -495,7 +532,7 @@ function CustomerProfileDrawer({
         <div className="space-y-4">
 
             <div>
-                <label className="text-sm text-slate-300">
+                <label className="text-sm text-[#C1CCDC]">
                     Name
                 </label>
 
@@ -508,12 +545,12 @@ function CustomerProfileDrawer({
                             name: e.target.value
                         })
                     }
-                    className="w-full mt-1 bg-[#0f172a] border border-slate-700/80 rounded-xl px-3.5 py-3 text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all"
+                    className="w-full mt-1 bg-[#172536] border border-[#40516A] rounded-xl px-3.5 py-3 text-[#F5F7FA] focus:outline-none focus:ring-2 focus:ring-[#F0C979] focus:border-transparent transition-all"
                 />
             </div>
 
             <div>
-                <label className="text-sm text-slate-400">
+                <label className="text-sm text-[#92A5BD]">
                     Phone
                 </label>
 
@@ -526,12 +563,12 @@ function CustomerProfileDrawer({
                             phone: e.target.value
                         })
                     }
-                    className="w-full mt-1 bg-[#0f172a] border border-slate-700/80 rounded-xl px-3.5 py-3 text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all"
+                    className="w-full mt-1 bg-[#172536] border border-[#40516A] rounded-xl px-3.5 py-3 text-[#F5F7FA] focus:outline-none focus:ring-2 focus:ring-[#F0C979] focus:border-transparent transition-all"
                 />
             </div>
 
             <div>
-                <label className="text-sm text-slate-400">
+                <label className="text-sm text-[#92A5BD]">
                     Address
                 </label>
 
@@ -544,12 +581,12 @@ function CustomerProfileDrawer({
                             address: e.target.value
                         })
                     }
-                    className="w-full mt-1 bg-[#0f172a] border border-slate-700/80 rounded-xl px-3.5 py-3 text-white resize-none focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all"
+                    className="w-full mt-1 bg-[#172536] border border-[#40516A] rounded-xl px-3.5 py-3 text-[#F5F7FA] resize-none focus:outline-none focus:ring-2 focus:ring-[#F0C979] focus:border-transparent transition-all"
                 />
             </div>
 
             <div>
-                <label className="text-sm text-slate-300">
+                <label className="text-sm text-[#C1CCDC]">
                     {t("customers.loan_amount")} (₹)
                 </label>
                 <input
@@ -561,24 +598,24 @@ function CustomerProfileDrawer({
                             loan_amount: e.target.value
                         });
                     }}
-                    className="w-full mt-1 bg-[#0f172a] border border-slate-700/80 rounded-xl px-3.5 py-3 text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all font-bold"
+                    className="w-full mt-1 bg-[#172536] border border-[#40516A] rounded-xl px-3.5 py-3 text-[#F5F7FA] focus:outline-none focus:ring-2 focus:ring-[#F0C979] focus:border-transparent transition-all font-bold"
                     placeholder="10000"
                 />
                 {customer.type === "DL" && Number(editForm.loan_amount) > 0 && (
-                    <div className="mt-2 text-xs bg-slate-900/90 border border-slate-700/70 rounded-xl p-3 space-y-1.5 shadow-inner">
-                        <div className="flex justify-between text-slate-400">
+                    <div className="mt-2 text-xs bg-[#142439] border border-[#40516A] rounded-xl p-3 space-y-1.5 shadow-inner">
+                        <div className="flex justify-between text-[#92A5BD]">
                             <span>தினசரி தவணை:</span>
-                            <strong className="text-blue-400 font-semibold">₹{calculateDLDailyInstallment(editForm.loan_amount)}/நாள்</strong>
+                            <strong className="text-[#F0C979] font-semibold">₹{calculateDLDailyInstallment(editForm.loan_amount)}/நாள்</strong>
                         </div>
-                        <div className="flex justify-between text-slate-400">
+                        <div className="flex justify-between text-[#92A5BD]">
                             <span>கையில் கொடுப்பது:</span>
-                            <strong className="text-emerald-400 font-semibold">
+                            <strong className="text-[#92DDBA] font-semibold">
                                 ₹{Number(editForm.loan_amount) - Math.round((Number(editForm.loan_amount) * 12) / 100 + 100)}
                             </strong>
                         </div>
-                        <div className="flex justify-between text-slate-400">
+                        <div className="flex justify-between text-[#92A5BD]">
                             <span>புதிய நிலுவை:</span>
-                            <strong className="text-amber-400 font-semibold">
+                            <strong className="text-[#F5C478] font-semibold">
                                 ₹{Math.max(0, Number(editForm.loan_amount) - (customer.total_paid || 0))}
                             </strong>
                         </div>
@@ -587,7 +624,7 @@ function CustomerProfileDrawer({
             </div>
 
             <div>
-                <label className="text-sm text-slate-300">
+                <label className="text-sm text-[#C1CCDC]">
                     {t("customers.loan_date")}
                 </label>
                 <input
@@ -609,12 +646,12 @@ function CustomerProfileDrawer({
                             due_date: newDueDate
                         });
                     }}
-                    className="w-full mt-1 bg-[#0f172a] border border-slate-700/80 rounded-xl px-3.5 py-3 text-white color-scheme-dark focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all"
+                    className="w-full mt-1 bg-[#172536] border border-[#40516A] rounded-xl px-3.5 py-3 text-[#F5F7FA] color-scheme-dark focus:outline-none focus:ring-2 focus:ring-[#F0C979] focus:border-transparent transition-all"
                 />
             </div>
 
             <div>
-                <label className="text-sm text-slate-400">
+                <label className="text-sm text-[#92A5BD]">
                     {t("customers.due_date")}
                 </label>
 
@@ -627,16 +664,16 @@ function CustomerProfileDrawer({
                             due_date: e.target.value
                         })
                     }
-                    className="w-full mt-1 bg-[#0f172a] border border-slate-700/80 rounded-xl px-3.5 py-3 text-white color-scheme-dark focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all"
+                    className="w-full mt-1 bg-[#172536] border border-[#40516A] rounded-xl px-3.5 py-3 text-[#F5F7FA] color-scheme-dark focus:outline-none focus:ring-2 focus:ring-[#F0C979] focus:border-transparent transition-all"
                 />
             </div>
 
             <div>
-                <label className="text-sm text-slate-400">{t("customers.place")}</label>
+                <label className="text-sm text-[#92A5BD]">{t("customers.place")}</label>
                 <select
                     value={editForm.place_id ?? ""}
                     onChange={(e) => setEditForm({ ...editForm, place_id: e.target.value ? Number(e.target.value) : "" })}
-                    className="w-full mt-1 bg-[#0f172a] border border-slate-700/80 rounded-xl px-3.5 py-3 text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all"
+                    className="w-full mt-1 bg-[#172536] border border-[#40516A] rounded-xl px-3.5 py-3 text-[#F5F7FA] focus:outline-none focus:ring-2 focus:ring-[#F0C979] focus:border-transparent transition-all"
                 >
                     <option value="">Not Assigned</option>
                     {places.map((p) => (<option key={p.id} value={p.id}>{p.name}</option>))}
@@ -650,45 +687,45 @@ function CustomerProfileDrawer({
         <div className="space-y-4">
 
             <div className="flex justify-between items-center">
-                <span className="text-slate-400">{t("customers.name")}</span>
-                <span className="font-semibold text-white text-lg">{customer.name}</span>
+                <span className="text-[#92A5BD]">{t("customers.name")}</span>
+                <span className="font-semibold text-[#F5F7FA] text-lg">{customer.name}</span>
             </div>
 
             <div className="flex justify-between items-center">
-                <span className="text-slate-400">{t("customers.id")}</span>
-                <span className="font-semibold text-white text-lg">{customer.customer_id}</span>
+                <span className="text-[#92A5BD]">{t("customers.id")}</span>
+                <span className="font-semibold text-[#F5F7FA] text-lg">{customer.customer_id}</span>
             </div>
 
             <div className="flex justify-between items-center">
-                <span className="text-slate-400">{t("customers.phone")}</span>
-                <span className="font-semibold text-white text-lg">{customer.phone || "-"}</span>
+                <span className="text-[#92A5BD]">{t("customers.phone")}</span>
+                <span className="font-semibold text-[#F5F7FA] text-lg">{customer.phone || "-"}</span>
             </div>
 
             <div className="flex justify-between items-start gap-6">
-                <span className="text-slate-400 shrink-0">
+                <span className="text-[#92A5BD] shrink-0">
                     {t("customers.address")}
                 </span>
 
-                <span className="text-right text-slate-200 break-words max-w-[65%]">
+                <span className="text-right text-[#C1CCDC] break-words max-w-[65%]">
                     {customer.address || "-"}
                 </span>
             </div>
 
             {customer.loan_date && (
                 <div className="flex justify-between items-center">
-                    <span className="text-slate-400">{t("customers.loan_date")}</span>
-                    <span className="text-slate-200">{customer.loan_date}</span>
+                    <span className="text-[#92A5BD]">{t("customers.loan_date")}</span>
+                    <span className="text-[#C1CCDC]">{customer.loan_date}</span>
                 </div>
             )}
 
             <div className="flex justify-between items-center">
-                <span className="text-slate-400">{t("customers.due_date")}</span>
+                <span className="text-[#92A5BD]">{t("customers.due_date")}</span>
                 <span>{customer.due_date || "-"}</span>
             </div>
 
             <div className="flex justify-between items-center">
-                <span className="text-slate-400">{t("customers.place")}</span>
-                <span className="font-medium text-slate-200">{customer.place_name || "Not Assigned"}</span>
+                <span className="text-[#92A5BD]">{t("customers.place")}</span>
+                <span className="font-medium text-[#C1CCDC]">{customer.place_name || "Not Assigned"}</span>
             </div>
 
         </div>
@@ -700,32 +737,32 @@ function CustomerProfileDrawer({
 
         <div className="grid grid-cols-3 gap-3">
 
-            <div className="bg-[#111827] border border-slate-800 rounded-xl py-3 px-4 text-center">
-                <p className="text-xs text-slate-400 font-medium">
+            <div className="bg-[#142439] border border-[#2B3D52] rounded-xl py-3 px-4 text-center">
+                <p className="text-xs text-[#92A5BD] font-medium">
                     {t("customers.loan_amount")}
                 </p>
 
-                <p className="text-lg lg:text-xl font-bold text-white mt-1">
+                <p className="text-lg lg:text-xl font-bold text-[#F5F7FA] mt-1">
                     ₹{customer.loan_amount}
                 </p>
             </div>
 
-            <div className="bg-[#111827] border border-slate-800 rounded-xl py-3 px-4 text-center">
-                <p className="text-xs text-slate-400 font-medium">
+            <div className="bg-[#142439] border border-[#2B3D52] rounded-xl py-3 px-4 text-center">
+                <p className="text-xs text-[#92A5BD] font-medium">
                     {t("customers.total_paid")}
                 </p>
 
-                <p className="text-lg lg:text-xl font-bold text-emerald-400 mt-1">
+                <p className="text-lg lg:text-xl font-bold text-[#92DDBA] mt-1">
                     ₹{customer.total_paid}
                 </p>
             </div>
 
-            <div className="bg-[#111827] border border-slate-800 rounded-xl py-3 px-4 text-center">
-                <p className="text-xs text-slate-400 font-medium">
+            <div className="bg-[#142439] border border-[#2B3D52] rounded-xl py-3 px-4 text-center">
+                <p className="text-xs text-[#92A5BD] font-medium">
                     {t("customers.balance")}
                 </p>
 
-                <p className="text-lg lg:text-xl font-bold text-amber-400 mt-1">
+                <p className="text-lg lg:text-xl font-bold text-[#F5C478] mt-1">
                     ₹{customer.balance}
                 </p>
             </div>
@@ -746,14 +783,14 @@ function CustomerProfileDrawer({
                     font-semibold
                     ${
                         customer.is_closed
-                            ? "bg-slate-700/50 text-slate-300 border border-slate-600/50 shadow-sm"
+                            ? "bg-[#2D3A4A] text-[#C1CCDC] border border-[#40516A] shadow-sm"
                             : !customer.loan_given
-                            ? "bg-amber-500/20 text-amber-400 border border-amber-500/30"
+                            ? "bg-[#352B1E] text-[#F5C478] border border-[#635C40]/60"
                             : customer.status === "OVERDUE"
-                            ? "bg-rose-500/20 text-rose-400 border border-rose-500/30"
+                            ? "bg-[#3B2329] text-[#F09B95] border border-[#F09B95]/50"
                             : (customer.balance <= 0 || customer.ready_to_close)
-                            ? "bg-sky-500/20 text-sky-400 border border-sky-500/30"
-                            : "bg-emerald-500/20 text-emerald-400 border border-emerald-500/30"
+                            ? "bg-[#2D3A4A] text-[#F0C979] border border-[#635C40]/60"
+                            : "bg-[#2D3A4A] text-[#92DDBA] border border-[#40516A]"
                     }
                 `}
             >
@@ -772,16 +809,16 @@ function CustomerProfileDrawer({
         
         {customer.loan_given && !customer.ready_to_close && !customer.is_closed && Number(customer.balance) > 0 && (
         <div className="
-            bg-[#182238]
+            bg-[#182434]
             border
-            border-slate-800
+            border-[#2B3D52]
             rounded-2xl
             p-5
             shadow-lg
             space-y-4
         ">
 
-            <h3 className="text-lg font-semibold text-white">
+            <h3 className="text-lg font-semibold text-[#F5F7FA]">
                 💸 {t("customers.collect_payment")}
             </h3>
 
@@ -789,7 +826,7 @@ function CustomerProfileDrawer({
 
             <div>
 
-                <label className="block text-slate-300 text-sm font-medium mb-2">
+                <label className="block text-[#C1CCDC] text-sm font-medium mb-2">
                     {t("dashboard.amount")}
                 </label>
 
@@ -803,8 +840,8 @@ function CustomerProfileDrawer({
                             className={`
                                 flex-1 min-w-[52px] py-2 px-2 rounded-xl text-xs font-bold border transition-all text-center
                                 ${Number(amount) === amt
-                                    ? "bg-emerald-600 text-white border-emerald-500 shadow-md shadow-emerald-950/40"
-                                    : "bg-[#0f172a] text-slate-300 border-slate-700/80 hover:bg-slate-800 hover:text-white active:scale-95"
+                                    ? "bg-[#C49A47] text-[#22190B] border-[#40516A] shadow-md "
+                                    : "bg-[#172536] text-[#C1CCDC] border-[#40516A] hover:bg-[#223347] hover:text-[#F5F7FA] active:scale-95"
                                 }
                             `}
                         >
@@ -820,17 +857,17 @@ function CustomerProfileDrawer({
                     placeholder={t("customers.enter_amount")}
                     className="
                         w-full
-                        bg-[#0f172a]
+                        bg-[#172536]
                         border
-                        border-slate-700/80
+                        border-[#40516A]
                         rounded-xl
                         px-4
                         py-3.5
-                        text-white
-                        placeholder:text-slate-500
+                        text-[#F5F7FA]
+                        placeholder:text-[#92A5BD]
                         focus:outline-none
                         focus:ring-2
-                        focus:ring-emerald-500
+                        focus:ring-[#F0C979]
                         focus:border-transparent
                         transition-all
                     "
@@ -842,7 +879,7 @@ function CustomerProfileDrawer({
 
             <div>
 
-                <label className="block text-slate-300 text-sm font-medium mb-2">
+                <label className="block text-[#C1CCDC] text-sm font-medium mb-2">
                     {t("customers.payment_date")}
                 </label>
 
@@ -852,17 +889,17 @@ function CustomerProfileDrawer({
                     onChange={(e) => setPaymentDate(e.target.value)}
                     className="
                         w-full
-                        bg-[#0f172a]
+                        bg-[#172536]
                         border
-                        border-slate-700/80
+                        border-[#40516A]
                         rounded-xl
                         px-4
                         py-3.5
-                        text-white
+                        text-[#F5F7FA]
                         color-scheme-dark
                         focus:outline-none
                         focus:ring-2
-                        focus:ring-emerald-500
+                        focus:ring-[#F0C979]
                         focus:border-transparent
                         transition-all
                     "
@@ -874,19 +911,7 @@ function CustomerProfileDrawer({
 
             <button
                 onClick={handlePayment}
-                className="
-                    w-full
-                    bg-emerald-600
-                    hover:bg-emerald-500
-                    active:scale-[0.98]
-                    rounded-xl
-                    py-3.5
-                    font-semibold
-                    text-white
-                    shadow-lg
-                    shadow-emerald-950/40
-                    transition-all
-                "
+                className="w-full fw-btn-gold rounded-xl py-3.5 text-sm shadow-lg cursor-pointer"
             >
                 {t("customers.submit_payment")}
             </button>
@@ -895,34 +920,34 @@ function CustomerProfileDrawer({
         )}
 
         <div className="
-            bg-[#182238]
+            bg-[#182434]
             border
-            border-slate-800
+            border-[#2B3D52]
             rounded-2xl
             p-5
             shadow-lg
         ">
 
-            <h3 className="text-lg font-semibold text-white mb-3">
+            <h3 className="text-lg font-semibold text-[#F5F7FA] mb-3">
                 📊 {t("customers.loan_progress")}
             </h3>
 
             <div className="flex justify-between text-sm mb-2">
 
-                <span className="text-slate-300 font-medium">
+                <span className="text-[#C1CCDC] font-medium">
                     ₹{totalPaid} {t("customers.paid")}
                 </span>
 
-                <span className="text-emerald-400 font-semibold">
+                <span className="text-[#92DDBA] font-semibold">
                     {progress.toFixed(0)}%
                 </span>
 
             </div>
 
-            <div className="w-full bg-[#0f172a] rounded-full h-3 overflow-hidden border border-slate-800">
+            <div className="w-full bg-[#172536] rounded-full h-3 overflow-hidden border border-[#2B3D52]">
 
                 <div
-                    className="bg-emerald-500 h-3 rounded-full transition-all duration-500"
+                    className="bg-[#F0C979] h-3 rounded-full transition-all duration-500"
                     style={{
                         width: `${progress}%`
                     }}
@@ -930,7 +955,7 @@ function CustomerProfileDrawer({
 
             </div>
 
-            <div className="flex justify-between mt-3 text-xs text-slate-400">
+            <div className="flex justify-between mt-3 text-xs text-[#92A5BD]">
 
                 <span>
                     {t("customers.loan_amount")} ₹{loanAmount}
@@ -946,9 +971,9 @@ function CustomerProfileDrawer({
 
 
         {!customer.loan_given && (
-        <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl py-3.5 px-4">
+        <div className="bg-[#F5C478]/10 border border-[#635C40]/60 rounded-xl py-3.5 px-4">
 
-            <p className="text-amber-400 font-semibold mb-2 text-sm">
+            <p className="text-[#F5C478] font-semibold mb-2 text-sm">
                 ⚠️ Loan has not been activated yet.
             </p>
 
@@ -958,16 +983,7 @@ function CustomerProfileDrawer({
                     setActivateDueDate(customer.due_date || "");
                     setShowActivateModal(true);
                 }}
-                className="
-                    w-full
-                    bg-amber-500
-                    hover:bg-amber-600
-                    rounded-xl
-                    py-3
-                    font-semibold
-                    text-slate-950
-                    transition
-                "
+                className="w-full fw-btn-gold rounded-xl py-3 font-semibold text-sm cursor-pointer"
             >
                 💰 Activate Loan
             </button>
@@ -978,19 +994,19 @@ function CustomerProfileDrawer({
         
         {customer.loan_given && (
         <div className="
-            bg-[#182238]
+            bg-[#182434]
             border
-            border-slate-800
+            border-[#2B3D52]
             rounded-2xl
             p-5
             shadow-lg
         ">
 
             <div className="flex items-center justify-between mb-3">
-                <h3 className="text-base font-semibold text-white flex items-center gap-2">
+                <h3 className="text-base font-semibold text-[#F5F7FA] flex items-center gap-2">
                     <span>💳</span>
                     <span>{t("customers.recent_payments")}</span>
-                    <span className="text-xs bg-slate-800 text-slate-300 font-bold px-2 py-0.5 rounded-full border border-slate-700">
+                    <span className="text-xs bg-[#223347] text-[#C1CCDC] font-bold px-2 py-0.5 rounded-full border border-[#40516A]">
                         {sortedTransactions.length}
                     </span>
                 </h3>
@@ -999,7 +1015,7 @@ function CustomerProfileDrawer({
                     <button
                         type="button"
                         onClick={() => setSortNewestFirst(!sortNewestFirst)}
-                        className="flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 transition cursor-pointer"
+                        className="flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-[#223347] hover:bg-[#2D3A4A] text-[#C1CCDC] hover:text-[#F5F7FA] border border-[#40516A] transition cursor-pointer"
                         title={sortNewestFirst ? "Currently Newest First (Click for Oldest First)" : "Currently Oldest First (Click for Newest First)"}
                     >
                         <span>{sortNewestFirst ? "📅 Newest First ↓" : "📅 Oldest First ↑"}</span>
@@ -1008,7 +1024,7 @@ function CustomerProfileDrawer({
             </div>
 
             {sortedTransactions.length === 0 ? (
-                <div className="text-slate-400 text-sm py-2">
+                <div className="text-[#92A5BD] text-sm py-2">
                     {t("customers.no_payments")}
                 </div>
             ) : (
@@ -1020,34 +1036,34 @@ function CustomerProfileDrawer({
                             return (
                                 <div
                                     key={txn.id || index}
-                                    className="p-3 bg-slate-900/90 border border-emerald-500/50 rounded-xl space-y-2.5 shadow-inner"
+                                    className="p-3 bg-[#142439] border border-[#40516A]/50 rounded-xl space-y-2.5 shadow-inner"
                                 >
-                                    <div className="flex items-center justify-between text-xs text-emerald-400 font-semibold">
+                                    <div className="flex items-center justify-between text-xs text-[#92DDBA] font-semibold">
                                         <span>✏️ Edit Payment</span>
-                                        <span className="text-slate-500 font-mono text-[10px]">#{txn.id}</span>
+                                        <span className="text-[#92A5BD] font-mono text-[10px]">#{txn.id}</span>
                                     </div>
                                     <div className="grid grid-cols-2 gap-2">
                                         <div>
-                                            <label className="text-[11px] font-medium text-slate-400 block mb-1">
+                                            <label className="text-[11px] font-medium text-[#92A5BD] block mb-1">
                                                 Amount (₹)
                                             </label>
                                             <input
                                                 type="number"
                                                 value={editTxAmount}
                                                 onChange={(e) => setEditTxAmount(e.target.value)}
-                                                className="w-full bg-[#0f172a] border border-slate-700 rounded-lg px-2.5 py-1.5 text-white text-sm font-bold focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                                                className="w-full bg-[#172536] border border-[#40516A] rounded-lg px-2.5 py-1.5 text-[#F5F7FA] text-sm font-bold focus:outline-none focus:ring-1 focus:ring-[#F0C979]"
                                                 autoFocus
                                             />
                                         </div>
                                         <div>
-                                            <label className="text-[11px] font-medium text-slate-400 block mb-1">
+                                            <label className="text-[11px] font-medium text-[#92A5BD] block mb-1">
                                                 Payment Date
                                             </label>
                                             <input
                                                 type="date"
                                                 value={editTxDate}
                                                 onChange={(e) => setEditTxDate(e.target.value)}
-                                                className="w-full bg-[#0f172a] border border-slate-700 rounded-lg px-2.5 py-1.5 text-white text-xs color-scheme-dark focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                                                className="w-full bg-[#172536] border border-[#40516A] rounded-lg px-2.5 py-1.5 text-[#F5F7FA] text-xs color-scheme-dark focus:outline-none focus:ring-1 focus:ring-[#F0C979]"
                                             />
                                         </div>
                                     </div>
@@ -1056,7 +1072,7 @@ function CustomerProfileDrawer({
                                             type="button"
                                             onClick={cancelEditTx}
                                             disabled={savingTx}
-                                            className="px-3 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs font-semibold transition cursor-pointer"
+                                            className="px-3 py-1 bg-[#223347] hover:bg-[#2D3A4A] text-[#C1CCDC] rounded-lg text-xs font-semibold transition cursor-pointer"
                                         >
                                             Cancel
                                         </button>
@@ -1064,10 +1080,10 @@ function CustomerProfileDrawer({
                                             type="button"
                                             onClick={() => handleSaveTx(txn.id)}
                                             disabled={savingTx}
-                                            className="px-3.5 py-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-lg text-xs font-bold shadow transition flex items-center gap-1 cursor-pointer"
+                                            className="px-3.5 py-1 fw-btn-gold disabled:opacity-50 rounded-lg text-xs font-bold transition flex items-center gap-1 cursor-pointer"
                                         >
                                             {savingTx ? (
-                                                <span className="h-3 w-3 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
+                                                <span className="h-3 w-3 border-2 border-[#22190B] border-t-transparent rounded-full animate-spin"></span>
                                             ) : (
                                                 "✓ Save"
                                             )}
@@ -1080,13 +1096,13 @@ function CustomerProfileDrawer({
                         return (
                             <div
                                 key={txn.id || index}
-                                className="flex justify-between items-center py-2.5 px-3 rounded-xl bg-slate-900/40 border border-slate-800/80 hover:border-slate-700 transition group"
+                                className="flex justify-between items-center py-2.5 px-3 rounded-xl bg-[#142439]/40 border border-[#2B3D52] hover:border-[#40516A] transition group"
                             >
                                 <div className="flex items-center gap-3">
-                                    <span className="font-bold text-emerald-400 text-base">
+                                    <span className="font-bold text-[#92DDBA] text-base">
                                         ₹{txn.amount_paid}
                                     </span>
-                                    <span className="text-xs text-slate-400 font-medium">
+                                    <span className="text-xs text-[#92A5BD] font-medium">
                                         {txn.payment_date
                                             ? new Date(txn.payment_date).toLocaleDateString("en-IN", {
                                                   day: "2-digit",
@@ -1101,7 +1117,7 @@ function CustomerProfileDrawer({
                                     <button
                                         type="button"
                                         onClick={() => startEditTx(txn)}
-                                        className="text-xs text-slate-400 hover:text-white px-2 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 border border-slate-700/60 transition flex items-center gap-1 opacity-75 group-hover:opacity-100 cursor-pointer"
+                                        className="text-xs text-[#92A5BD] hover:text-[#F5F7FA] px-2 py-1 rounded-lg bg-[#223347] hover:bg-[#2D3A4A] border border-[#40516A] transition flex items-center gap-1 opacity-75 group-hover:opacity-100 cursor-pointer"
                                         title="Edit this payment"
                                     >
                                         <span>✏️</span>
@@ -1122,19 +1138,7 @@ function CustomerProfileDrawer({
                 <>
                     <button
                         onClick={handleReopenLoan}
-                        className="
-                            w-full
-                            bg-amber-600
-                            hover:bg-amber-500
-                            active:scale-[0.98]
-                            rounded-xl
-                            py-3.5
-                            font-semibold
-                            text-white
-                            shadow-lg
-                            shadow-amber-950/40
-                            transition-all
-                        "
+                        className="w-full fw-btn-secondary rounded-xl py-3.5 text-sm font-semibold text-[#F5C478] cursor-pointer"
                     >
                         🔓 {t("customers.reopen_loan")}
                     </button>
@@ -1143,15 +1147,15 @@ function CustomerProfileDrawer({
                         onClick={() => setShowDeleteDialog(true)}
                         className="
                             w-full
-                            bg-slate-800/80
+                            bg-[#223347]
                             hover:bg-rose-900/40
                             border
-                            border-slate-700
+                            border-[#40516A]
                             hover:border-rose-700/50
                             py-2.5
                             font-medium
-                            text-slate-400
-                            hover:text-rose-300
+                            text-[#92A5BD]
+                            hover:text-[#F09B95]
                             rounded-xl
                             transition-all
                             text-xs
@@ -1168,15 +1172,15 @@ function CustomerProfileDrawer({
                         onClick={() => setShowCloseLoanDialog(true)}
                         className="
                             w-full
-                            bg-emerald-600
-                            hover:bg-emerald-500
+                            bg-[#C49A47] text-[#22190B]
+                            hover:bg-[#C49A47] text-[#22190B]
                             active:scale-[0.98]
                             rounded-xl
                             py-3.5
                             font-semibold
-                            text-white
+                            text-[#F5F7FA]
                             shadow-lg
-                            shadow-emerald-950/40
+                            
                             transition-all
                         "
                     >
@@ -1187,15 +1191,15 @@ function CustomerProfileDrawer({
                         onClick={() => setShowDeleteDialog(true)}
                         className="
                             w-full
-                            bg-slate-800/80
+                            bg-[#223347]
                             hover:bg-rose-900/40
                             border
-                            border-slate-700
+                            border-[#40516A]
                             hover:border-rose-700/50
                             py-2.5
                             font-medium
-                            text-slate-400
-                            hover:text-rose-300
+                            text-[#92A5BD]
+                            hover:text-[#F09B95]
                             rounded-xl
                             transition-all
                             text-xs
@@ -1209,19 +1213,7 @@ function CustomerProfileDrawer({
 
                 <button
                     onClick={() => setShowDeleteDialog(true)}
-                    className="
-                        w-full
-                        bg-rose-600
-                        hover:bg-rose-500
-                        active:scale-[0.98]
-                        rounded-xl
-                        py-3.5
-                        font-semibold
-                        text-white
-                        shadow-lg
-                        shadow-rose-950/40
-                        transition-all
-                    "
+                    className="w-full bg-[#8F3A38] hover:bg-[#A64643] border border-[#F09B95]/40 active:scale-[0.98] rounded-xl py-3.5 font-semibold text-[#F5F7FA] transition cursor-pointer"
                 >
                     🗑 {t("customers.delete_customer")}
                 </button>
@@ -1237,7 +1229,7 @@ function CustomerProfileDrawer({
 
                 <button
                     onClick={handleUpdateCustomer}
-                    className="flex-1 bg-emerald-600 hover:bg-emerald-500 py-3 rounded-xl text-white font-semibold shadow-md active:scale-[0.98] transition-all"
+                    className="flex-1 fw-btn-gold py-3 rounded-xl font-semibold cursor-pointer"
                 >
                     Save
                 </button>
@@ -1256,7 +1248,7 @@ function CustomerProfileDrawer({
                             loan_date: customer.loan_date || ""
                         });
                     }}
-                    className="flex-1 bg-slate-800 hover:bg-slate-700 py-3 rounded-xl text-slate-300 font-semibold active:scale-[0.98] transition-all"
+                    className="flex-1 bg-[#223347] hover:bg-[#2D3A4A] py-3 rounded-xl text-[#C1CCDC] font-semibold active:scale-[0.98] transition-all"
                 >
                     Cancel
                 </button>
@@ -1267,18 +1259,7 @@ function CustomerProfileDrawer({
 
             <button
                 onClick={() => setIsEditing(true)}
-                className="
-                    w-full
-                    bg-sky-600
-                    hover:bg-sky-500
-                    active:scale-[0.98]
-                    rounded-xl
-                    py-3.5
-                    font-semibold
-                    text-white
-                    shadow-lg
-                    transition-all
-                "
+                className="w-full fw-btn-secondary rounded-xl py-3.5 font-semibold text-[#F0C979] cursor-pointer"
             >
                 ✏️ Edit
             </button>
@@ -1324,60 +1305,51 @@ Do you want to close this loan?`}
 
     {showActivateModal && (
         <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-[100] p-4">
-            <div className="relative bg-[#182238] rounded-2xl p-6 w-full max-w-sm mx-auto border border-slate-800 shadow-2xl overflow-hidden">
-                {/* Subtle Centered Background Watermark */}
-                <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-0" aria-hidden="true">
-                    <img
-                        src={logoWatermark}
-                        alt=""
-                        className="w-60 h-60 max-w-[65%] max-h-[65%] object-contain opacity-[0.14] select-none pointer-events-none transform -translate-x-[4.5%] translate-y-[2%]"
-                    />
-                </div>
-
+            <div className="relative bg-[#101A2A] rounded-2xl p-6 w-full max-w-sm mx-auto border border-[#40516A] shadow-2xl overflow-hidden">
                 {/* Modal Content */}
                 <div className="relative z-10 space-y-4">
-                    <h2 className="text-xl font-bold text-white flex items-center gap-2">
+                    <h2 className="text-xl font-bold text-[#F5F7FA] flex items-center gap-2">
                         💰 Activate Loan
                     </h2>
 
-                    <p className="text-slate-300 text-sm leading-relaxed">
+                    <p className="text-[#C1CCDC] text-sm leading-relaxed">
                         {customer.type === "Furniture"
                             ? "Enter the loan dates before activation."
                             : "Enter the date on which the loan was actually given."}
                     </p>
 
                     <div>
-                        <label className="block text-sm font-medium text-slate-300 mb-2">
-                            Loan Given Date <span className="text-rose-400">*</span>
+                        <label className="block text-sm font-medium text-[#C1CCDC] mb-2">
+                            Loan Given Date <span className="text-[#F09B95]">*</span>
                         </label>
                         <input
                             type="date"
                             value={activateLoanDate}
                             onChange={(e) => setActivateLoanDate(e.target.value)}
-                            className="w-full bg-[#0f172a] border border-slate-700/80 rounded-xl px-4 py-3.5 text-white color-scheme-dark focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all"
+                            className="w-full bg-[#172536] border border-[#40516A] rounded-xl px-4 py-3.5 text-[#F5F7FA] color-scheme-dark focus:outline-none focus:ring-2 focus:ring-[#F0C979] focus:border-transparent transition-all"
                         />
                     </div>
 
                     {customer.type === "Furniture" && (
                         <div>
-                            <label className="block text-sm font-medium text-slate-300 mb-2">
-                                Due Date <span className="text-rose-400">*</span>
+                            <label className="block text-sm font-medium text-[#C1CCDC] mb-2">
+                                Due Date <span className="text-[#F09B95]">*</span>
                             </label>
                             <input
                                 type="date"
                                 value={activateDueDate}
                                 onChange={(e) => setActivateDueDate(e.target.value)}
-                                className="w-full bg-[#0f172a] border border-slate-700/80 rounded-xl px-4 py-3.5 text-white color-scheme-dark focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent transition-all"
+                                className="w-full bg-[#172536] border border-[#40516A] rounded-xl px-4 py-3.5 text-[#F5F7FA] color-scheme-dark focus:outline-none focus:ring-2 focus:ring-[#F0C979] focus:border-transparent transition-all"
                             />
                         </div>
                     )}
 
-                    <div className="flex justify-end gap-3 pt-4 border-t border-slate-800">
+                    <div className="flex justify-end gap-3 pt-4 border-t border-[#2B3D52]">
                         <button
                             type="button"
                             disabled={activating}
                             onClick={() => setShowActivateModal(false)}
-                            className="px-5 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold transition active:scale-[0.98] disabled:opacity-50"
+                            className="px-5 py-3 rounded-xl bg-[#223347] hover:bg-[#2D3A4A] text-[#C1CCDC] font-semibold transition active:scale-[0.98] disabled:opacity-50"
                         >
                             Cancel
                         </button>
@@ -1386,11 +1358,11 @@ Do you want to close this loan?`}
                             type="button"
                             disabled={activating || !activateLoanDate || (customer.type === "Furniture" && !activateDueDate)}
                             onClick={handleConfirmActivateLoan}
-                            className="px-5 py-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold transition active:scale-[0.98] shadow-md shadow-amber-950/30 disabled:opacity-50 flex items-center gap-2"
+                            className="fw-btn-gold px-5 py-3 rounded-xl text-sm font-semibold disabled:opacity-50 flex items-center gap-2 cursor-pointer"
                         >
                             {activating ? (
                                 <>
-                                    <span className="h-4 w-4 border-2 border-slate-950 border-t-transparent rounded-full animate-spin"></span>
+                                    <span className="h-4 w-4 border-2 border-[#22190B] border-t-transparent rounded-full animate-spin"></span>
                                     Activating...
                                 </>
                             ) : (

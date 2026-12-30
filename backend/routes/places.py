@@ -1,34 +1,58 @@
 import json
+import httpx
 from fastapi import APIRouter, HTTPException
 from backend.db import supabase
 from backend.schemas import PlaceCreate, PlaceUpdate, PlaceReorder, PlaceSessionUpdate
+from backend.services.perf_cache import (
+    get_cached_app_settings,
+    get_cached_places,
+    invalidate_financial_caches,
+)
 
 router = APIRouter(prefix="/places", tags=["places"])
 
 
 def get_place_sessions() -> dict:
-    """Fetch place session mappings from app_settings."""
+    """
+    Fetch place session mappings from cached app_settings.
+    Returns {} only when app_settings loaded cleanly and no `place_sessions` key exists.
+    Raises HTTP 503 on fetch failure so evening routes are never silently mislabeled morning.
+    """
     try:
-        res = (
-            supabase.table("app_settings")
-            .select("value")
-            .eq("key", "place_sessions")
-            .execute()
-        )
-        if res.data and res.data[0].get("value"):
-            return json.loads(res.data[0]["value"])
+        rows = get_cached_app_settings(supabase)
     except Exception as e:
-        print("[places] Error loading place_sessions:", e)
+        print(f"[places] Error loading place_sessions settings: {type(e).__name__}: {e}")
+        raise HTTPException(
+            status_code=503,
+            detail="Place session settings are temporarily unavailable. Please retry.",
+        )
+
+    for row in rows:
+        if row.get("key") == "place_sessions":
+            raw = row.get("value")
+            if not raw:
+                return {}
+            try:
+                parsed = json.loads(raw) if isinstance(raw, str) else raw
+                if isinstance(parsed, dict):
+                    return parsed
+            except Exception as e:
+                print(f"[places] Invalid place_sessions JSON: {e}")
+                raise HTTPException(
+                    status_code=503,
+                    detail="Place session configuration is invalid. Please retry.",
+                )
     return {}
 
 
 def save_place_sessions(sessions: dict):
-    """Save place session mappings into app_settings."""
+    """Save place session mappings into app_settings and invalidate cache."""
     try:
         supabase.table("app_settings").upsert({
             "key": "place_sessions",
             "value": json.dumps(sessions)
         }).execute()
+        invalidate_financial_caches()
     except Exception as e:
         print("[places] Error saving place_sessions:", e)
 
@@ -36,19 +60,21 @@ def save_place_sessions(sessions: dict):
 @router.get("/")
 def get_places():
     """Return all places ordered by priority ASC, enriched with session (morning/evening)."""
-    res = (
-        supabase.table("places")
-        .select("id, name, priority")
-        .order("priority", desc=False)
-        .execute()
-    )
-    places = res.data or []
-    sessions = get_place_sessions()
-
-    for p in places:
-        p["session"] = sessions.get(str(p["id"]), "morning")
-
-    return places
+    try:
+        sessions = get_place_sessions()
+        rows = get_cached_places(supabase)
+    except HTTPException:
+        raise
+    except (httpx.HTTPError, ConnectionResetError, TimeoutError) as e:
+        print(f"[places] Transient upstream error loading places: {type(e).__name__}: {e}")
+        raise HTTPException(
+            status_code=503,
+            detail="Database connection was briefly interrupted. Please retry.",
+        )
+    return [
+        {**p, "session": sessions.get(str(p["id"]), "morning")}
+        for p in rows
+    ]
 
 
 @router.post("/")
@@ -79,6 +105,7 @@ def create_place(data: PlaceCreate):
     save_place_sessions(sessions)
 
     new_place["session"] = session_val
+    invalidate_financial_caches()
     return new_place
 
 
@@ -91,6 +118,7 @@ def reorder_places(data: PlaceReorder):
             supabase.table("places").update({"priority": item.priority}).eq("id", item.id).execute()
         except Exception as e:
             errors.append({"id": item.id, "error": str(e)})
+    invalidate_financial_caches()
     if errors:
         raise HTTPException(status_code=500, detail={"message": "Some updates failed", "errors": errors})
     return {"message": "Priorities updated successfully."}
@@ -137,6 +165,7 @@ def update_place(place_id: int, data: PlaceUpdate):
         if not res.data:
             raise HTTPException(status_code=404, detail="Place not found.")
         place = res.data[0]
+        invalidate_financial_caches()
     else:
         # If only session was updated, fetch existing place row
         res = supabase.table("places").select("id, name, priority").eq("id", place_id).execute()
@@ -179,5 +208,6 @@ def delete_place(place_id: int):
     if str(place_id) in sessions:
         del sessions[str(place_id)]
         save_place_sessions(sessions)
+    invalidate_financial_caches()
 
     return {"message": "Place deleted successfully."}

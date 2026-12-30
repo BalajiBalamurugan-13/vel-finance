@@ -1,34 +1,30 @@
 function CollectionCard({ payment }) {
-return (
+  return (
     <div
-        className="grid gap-2 items-center border-b border-slate-700 py-3"
-        style={{ gridTemplateColumns: "55px 80px 1fr 80px" }}
+      className="grid gap-2 items-center border-b border-[#2B3D52] py-3 text-sm"
+      style={{ gridTemplateColumns: "55px 1fr 1fr 84px" }}
     >
+      <div className="text-[#C1CCDC] tabular-nums">{payment.customer_id}</div>
 
-        <div className="text-slate-300">
-            {payment.customer_id}
-        </div>
+      <div
+        className="font-semibold text-[#F5F7FA] truncate"
+        title={payment.customer_name}
+      >
+        {payment.customer_name}
+      </div>
 
-        <div
-            className="font-semibold text-white truncate"
-            title={payment.customer_name}
-        >
-            {payment.customer_name}
-        </div>
+      <div
+        className="text-xs text-[#92A5BD] truncate"
+        title={payment.address}
+      >
+        {payment.address}
+      </div>
 
-        <div
-            className="text-slate-300 truncate"
-            title={payment.address}
-        >
-            {payment.address}
-        </div>
-
-        <div className="text-right text-green-400 font-bold">
-            ₹{payment.amount}
-        </div>
-
+      <div className="text-right text-[#92DDBA] font-semibold tabular-nums">
+        ₹{payment.amount}
+      </div>
     </div>
-);
+  );
 }
 
 export default CollectionCard;

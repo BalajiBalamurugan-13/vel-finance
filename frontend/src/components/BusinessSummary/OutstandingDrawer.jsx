@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useMemo } from "react";
 import { getOutstandingDetails } from "../../services/transactionService";
 
 function formatCurrency(value) {
@@ -91,25 +91,22 @@ function OutstandingDrawer({ open, onClose }) {
       />
 
       {/* Drawer Panel */}
-      <div className="relative w-full sm:max-w-xl md:max-w-2xl bg-[#0f172a] h-full shadow-2xl flex flex-col border-l border-slate-800 z-10 overflow-hidden text-slate-100">
-        
+      <div className="relative w-full sm:max-w-xl md:max-w-2xl bg-[#101A2A] h-full shadow-2xl flex flex-col border-l border-[#40516A] z-10 overflow-hidden text-[#F5F7FA]">
         {/* Header */}
-        <div className="px-5 py-4 sm:px-6 sm:py-5 border-b border-slate-800 bg-slate-900/90 backdrop-blur flex items-center justify-between flex-shrink-0">
+        <div className="px-5 py-4 sm:px-6 border-b border-[#2B3D52] bg-[#0B111D] flex items-center justify-between flex-shrink-0">
           <div>
-            <div className="flex items-center gap-2">
-              <span className="text-2xl">📈</span>
-              <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-                Outstanding Breakdown
-              </h2>
-            </div>
-            <p className="text-xs sm:text-sm text-slate-400 mt-0.5">
-              Live breakdown by Loan Type & Place
+            <h2 className="text-xl font-semibold text-[#F5F7FA] tracking-tight">
+              Outstanding Breakdown
+            </h2>
+            <p className="text-xs text-[#92A5BD] mt-0.5">
+              Live breakdown by Loan Type &amp; Place
             </p>
           </div>
 
           <button
+            type="button"
             onClick={onClose}
-            className="w-10 h-10 flex items-center justify-center rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition active:scale-95 border border-slate-700/60"
+            className="h-9 w-9 flex items-center justify-center rounded-full bg-[#182434] hover:bg-[#2D3A4A] text-[#C1CCDC] hover:text-[#F5F7FA] transition border border-[#40516A] cursor-pointer"
             aria-label="Close drawer"
           >
             ✕
@@ -117,24 +114,24 @@ function OutstandingDrawer({ open, onClose }) {
         </div>
 
         {/* Scrollable Content */}
-        <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-6">
-          
+        <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 space-y-5">
           {loading && (
-            <div className="flex flex-col items-center justify-center py-24 space-y-4">
-              <div className="w-10 h-10 border-4 border-orange-500 border-t-transparent rounded-full animate-spin"></div>
-              <p className="text-slate-400 text-sm">Calculating customer balances...</p>
+            <div className="flex flex-col items-center justify-center py-24 space-y-3">
+              <div className="w-9 h-9 border-2 border-[#F0C979] border-t-transparent rounded-full animate-spin" />
+              <p className="text-[#C1CCDC] text-sm">Calculating customer balances...</p>
             </div>
           )}
 
           {error && (
-            <div className="p-4 rounded-xl bg-red-900/20 border border-red-500/40 text-red-300 text-sm">
+            <div className="p-4 rounded-xl bg-[#3B2329] border border-[#F09B95]/50 text-[#F5C2BE] text-sm">
               <p className="font-semibold">{error}</p>
               <button
+                type="button"
                 onClick={() => {
                   setData(null);
                   setLoading(true);
                 }}
-                className="mt-2 text-xs bg-red-800/60 hover:bg-red-700 px-3 py-1.5 rounded-lg text-white"
+                className="mt-2 text-xs fw-btn-secondary px-3 py-1.5 rounded-lg cursor-pointer"
               >
                 Retry
               </button>
@@ -143,54 +140,48 @@ function OutstandingDrawer({ open, onClose }) {
 
           {!loading && !error && data && (
             <>
-              {/* Top Hero Card - Total Outstanding */}
-              <div className="bg-gradient-to-br from-slate-900 via-slate-900 to-orange-950/30 rounded-2xl p-5 border border-orange-500/30 shadow-lg relative overflow-hidden">
-                <div className="absolute top-0 right-0 w-32 h-32 bg-orange-500/5 rounded-full blur-2xl pointer-events-none" />
-
+              {/* Hero Total Outstanding */}
+              <div className="fw-hero p-5">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold uppercase tracking-wider text-orange-400 bg-orange-500/10 px-2.5 py-1 rounded-full border border-orange-500/20">
+                  <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#F0C979]">
                     Total Active Outstanding
                   </span>
-                  <span className="text-xs text-slate-400">
+                  <span className="text-xs text-[#C1CCDC] tabular-nums">
                     {total.places_count} Places
                   </span>
                 </div>
 
-                <div className="mt-3">
-                  <h1 className="text-3xl sm:text-4xl font-extrabold text-orange-400 tracking-tight">
-                    ₹{formatCurrency(total.outstanding)}
-                  </h1>
-                </div>
+                <h1 className="text-3xl sm:text-4xl font-semibold text-[#F5F7FA] tracking-tight tabular-nums mt-2">
+                  ₹{formatCurrency(total.outstanding)}
+                </h1>
 
-                {/* Sub metrics */}
-                <div className="grid grid-cols-2 gap-3 mt-4 pt-4 border-t border-slate-800 text-xs">
-                  <div className="bg-slate-800/60 rounded-xl p-2.5 border border-slate-700/40">
-                    <span className="text-slate-400 block">Total Disbursed</span>
-                    <span className="font-semibold text-slate-200 text-sm">
+                <div className="grid grid-cols-2 gap-3 mt-4 pt-3.5 border-t border-[#40516A]/60 text-xs">
+                  <div>
+                    <span className="text-[#C1CCDC] block text-[11px]">Total Disbursed</span>
+                    <span className="font-semibold text-[#F5F7FA] text-sm tabular-nums">
                       ₹{formatCurrency(total.loan_amount)}
                     </span>
                   </div>
-                  <div className="bg-slate-800/60 rounded-xl p-2.5 border border-slate-700/40">
-                    <span className="text-slate-400 block">Total Collected</span>
-                    <span className="font-semibold text-emerald-400 text-sm">
+                  <div>
+                    <span className="text-[#C1CCDC] block text-[11px]">Total Collected</span>
+                    <span className="font-semibold text-[#92DDBA] text-sm tabular-nums">
                       ₹{formatCurrency(total.paid_amount)}
                     </span>
                   </div>
                 </div>
 
-                {/* Overall Repayment Bar */}
                 <div className="mt-3">
-                  <div className="flex justify-between text-[11px] text-slate-400 mb-1">
+                  <div className="flex justify-between text-[11px] text-[#C1CCDC] mb-1">
                     <span>Repaid Progress</span>
-                    <span className="text-emerald-400 font-semibold">
+                    <span className="text-[#F0C979] font-semibold tabular-nums">
                       {total.loan_amount > 0
                         ? Math.round((total.paid_amount / total.loan_amount) * 100)
                         : 0}%
                     </span>
                   </div>
-                  <div className="w-full bg-slate-800 rounded-full h-2 overflow-hidden">
+                  <div className="w-full bg-[#40516A] rounded-full h-2 overflow-hidden">
                     <div
-                      className="bg-emerald-500 h-full rounded-full transition-all duration-500"
+                      className="bg-[#F0C979] h-full rounded-full transition-all duration-500"
                       style={{
                         width: `${
                           total.loan_amount > 0
@@ -203,237 +194,166 @@ function OutstandingDrawer({ open, onClose }) {
                 </div>
               </div>
 
-              {/* SECTION 1: Breakdown by Loan Type */}
+              {/* Loan Type Summary */}
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-base sm:text-lg font-bold text-white flex items-center gap-2">
-                    <span>📑</span> Loan Type Summary
+                  <h3 className="text-base font-semibold text-[#F5F7FA]">
+                    Loan Type Summary
                   </h3>
-                  <span className="text-xs text-slate-400">
-                    {byType.length} Types
-                  </span>
+                  <span className="text-xs text-[#92A5BD]">{byType.length} Types</span>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {byType.map((t) => {
-                    const isDL = t.type === "DL";
-                    const isFurniture = t.type === "Furniture";
-                    
-                    const borderClass = isDL
-                      ? "border-amber-500/30 bg-amber-950/10 hover:border-amber-500/50"
-                      : isFurniture
-                      ? "border-blue-500/30 bg-blue-950/10 hover:border-blue-500/50"
-                      : "border-purple-500/30 bg-purple-950/10 hover:border-purple-500/50";
-
-                    const badgeClass = isDL
-                      ? "bg-amber-500/10 text-amber-300 border-amber-500/20"
-                      : isFurniture
-                      ? "bg-blue-500/10 text-blue-300 border-blue-500/20"
-                      : "bg-purple-500/10 text-purple-300 border-purple-500/20";
-
-                    const textClass = isDL
-                      ? "text-amber-400"
-                      : isFurniture
-                      ? "text-blue-400"
-                      : "text-purple-400";
-
-                    return (
-                      <div
-                        key={t.type}
-                        className={`rounded-xl p-4 border ${borderClass} transition-all duration-150 flex flex-col justify-between`}
-                      >
-                        <div>
-                          <div className="flex items-center justify-between mb-2">
-                            <span className="font-semibold text-white text-sm sm:text-base flex items-center gap-1.5">
-                              <span>{t.icon}</span> {t.name}
-                            </span>
-                            <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full border ${badgeClass}`}>
-                              {t.count} {t.count === 1 ? "loan" : "loans"}
-                            </span>
-                          </div>
-
-                          <div className="mt-2">
-                            <span className="text-[11px] text-slate-400 uppercase tracking-wider block">
-                              Outstanding Balance
-                            </span>
-                            <div className="flex items-baseline gap-2">
-                              <span className={`text-xl sm:text-2xl font-bold tracking-tight ${textClass}`}>
-                                ₹{formatCurrency(t.outstanding)}
-                              </span>
-                              <span className="text-xs text-slate-400">
-                                ({t.percentage}%)
-                              </span>
-                            </div>
-                          </div>
+                  {byType.map((t) => (
+                    <div
+                      key={t.type}
+                      className="fw-card p-4 flex flex-col justify-between"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between mb-2">
+                          <span className="font-semibold text-[#F5F7FA] text-sm">
+                            {t.icon} {t.name}
+                          </span>
+                          <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[#2D3A4A] text-[#F0C979] border border-[#635C40]/50 tabular-nums">
+                            {t.count} {t.count === 1 ? "loan" : "loans"}
+                          </span>
                         </div>
 
-                        {/* Progress and mini stats */}
-                        <div className="mt-3 pt-3 border-t border-slate-800/80 space-y-2">
-                          <div className="w-full bg-slate-800 rounded-full h-1.5 overflow-hidden">
-                            <div
-                              className="bg-emerald-400 h-full rounded-full"
-                              style={{ width: `${Math.min(t.repaid_percentage || 0, 100)}%` }}
-                            />
-                          </div>
-
-                          <div className="flex justify-between text-[11px] text-slate-400">
-                            <span>Given: <strong className="text-slate-200">₹{formatCurrency(t.loan_amount)}</strong></span>
-                            <span>Paid: <strong className="text-emerald-400">₹{formatCurrency(t.paid_amount)}</strong></span>
+                        <div className="mt-2">
+                          <span className="text-[10px] text-[#92A5BD] uppercase tracking-wider block">
+                            Outstanding Balance
+                          </span>
+                          <div className="flex items-baseline gap-2">
+                            <span className="text-xl font-semibold text-[#F0C979] tabular-nums">
+                              ₹{formatCurrency(t.outstanding)}
+                            </span>
+                            <span className="text-xs text-[#92A5BD] tabular-nums">
+                              ({t.percentage}%)
+                            </span>
                           </div>
                         </div>
                       </div>
-                    );
-                  })}
+
+                      <div className="mt-3 pt-3 border-t border-[#2B3D52] space-y-2">
+                        <div className="w-full bg-[#40516A] rounded-full h-1.5 overflow-hidden">
+                          <div
+                            className="bg-[#92DDBA] h-full rounded-full"
+                            style={{ width: `${Math.min(t.repaid_percentage || 0, 100)}%` }}
+                          />
+                        </div>
+
+                        <div className="flex justify-between text-[11px] text-[#92A5BD] tabular-nums">
+                          <span>Given: <strong className="text-[#F5F7FA]">₹{formatCurrency(t.loan_amount)}</strong></span>
+                          <span>Paid: <strong className="text-[#92DDBA]">₹{formatCurrency(t.paid_amount)}</strong></span>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </div>
 
-              {/* SECTION 2: Place-wise Breakdown */}
+              {/* Place-wise Breakdown */}
               <div className="space-y-3 pt-2">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <h3 className="text-base sm:text-lg font-bold text-white flex items-center gap-2">
-                    <span>📍</span> Place-wise Outstanding
-                    <span className="text-xs font-normal text-slate-400">
+                  <h3 className="text-base font-semibold text-[#F5F7FA]">
+                    Place-wise Outstanding{" "}
+                    <span className="text-xs font-normal text-[#92A5BD]">
                       ({filteredPlaces.length} of {data.by_place?.length})
                     </span>
                   </h3>
 
-                  {/* Sort buttons */}
-                  <div className="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-lg p-1 self-start sm:self-auto text-xs overflow-x-auto max-w-full">
-                    <button
-                      onClick={() => setSortBy("outstanding")}
-                      className={`px-2 py-1 rounded-md transition whitespace-nowrap ${
-                        sortBy === "outstanding"
-                          ? "bg-orange-500 text-white font-medium"
-                          : "text-slate-400 hover:text-white"
-                      }`}
-                    >
-                      Highest ₹
-                    </button>
-                    <button
-                      onClick={() => setSortBy("route")}
-                      className={`px-2 py-1 rounded-md transition whitespace-nowrap ${
-                        sortBy === "route"
-                          ? "bg-orange-500 text-white font-medium"
-                          : "text-slate-400 hover:text-white"
-                      }`}
-                    >
-                      Route Order
-                    </button>
-                    <button
-                      onClick={() => setSortBy("count")}
-                      className={`px-2 py-1 rounded-md transition whitespace-nowrap ${
-                        sortBy === "count"
-                          ? "bg-orange-500 text-white font-medium"
-                          : "text-slate-400 hover:text-white"
-                      }`}
-                    >
-                      Loans Count
-                    </button>
-                    <button
-                      onClick={() => setSortBy("name")}
-                      className={`px-2 py-1 rounded-md transition whitespace-nowrap ${
-                        sortBy === "name"
-                          ? "bg-orange-500 text-white font-medium"
-                          : "text-slate-400 hover:text-white"
-                      }`}
-                    >
-                      Name
-                    </button>
+                  <div className="flex items-center gap-1 bg-[#182434] border border-[#2B3D52] rounded-full p-0.5 self-start sm:self-auto text-[11px] overflow-x-auto max-w-full">
+                    {[
+                      { id: "outstanding", label: "Highest ₹" },
+                      { id: "route", label: "Route" },
+                      { id: "count", label: "Count" },
+                      { id: "name", label: "Name" },
+                    ].map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => setSortBy(s.id)}
+                        className={`px-2.5 py-1 rounded-full transition whitespace-nowrap cursor-pointer font-semibold ${
+                          sortBy === s.id
+                            ? "bg-[#2D3A4A] text-[#F0C979]"
+                            : "text-[#C1CCDC] hover:text-[#F5F7FA]"
+                        }`}
+                      >
+                        {s.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
-                {/* Search box */}
-                <div>
-                  <input
-                    type="text"
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    placeholder="🔍 Search place name (e.g. திருனகிரி, நெப்பத்தூர்)..."
-                    className="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-orange-500 transition"
-                  />
-                </div>
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search place name..."
+                  className="fw-field w-full px-4 py-2.5 text-sm"
+                />
 
-                {/* Places list - Fully Mobile Optimized */}
-                <div className="space-y-2.5 mt-2">
+                <div className="space-y-2 mt-2">
                   {filteredPlaces.length === 0 ? (
-                    <div className="text-center py-10 bg-slate-900/50 rounded-xl border border-slate-800">
-                      <p className="text-slate-400 text-sm">No places match "{search}"</p>
+                    <div className="text-center py-10 fw-card">
+                      <p className="text-[#92A5BD] text-sm">No places match "{search}"</p>
                     </div>
                   ) : (
                     filteredPlaces.map((p, idx) => (
                       <div
                         key={p.place_name || idx}
-                        className={`rounded-xl p-3.5 border transition flex flex-col gap-2 ${
-                          p.count === 0
-                            ? "bg-slate-900/40 border-slate-800/40 opacity-75"
-                            : "bg-slate-900/80 hover:bg-slate-900 border-slate-800/80 hover:border-slate-700"
+                        className={`fw-card p-3.5 flex flex-col gap-2 ${
+                          p.count === 0 ? "opacity-65" : ""
                         }`}
                       >
-                        {/* Top row: Rank, Place Name, Count badge */}
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2 min-w-0">
-                            <span className="w-5 h-5 flex-shrink-0 flex items-center justify-center rounded-full bg-slate-800 text-[10px] font-bold text-slate-400">
+                            <span className="w-5 h-5 flex-shrink-0 flex items-center justify-center rounded-full bg-[#31465E] text-[10px] font-bold text-[#F2C981] tabular-nums">
                               {idx + 1}
                             </span>
-                            <span className="font-semibold text-white text-sm sm:text-base truncate">
+                            <span className="font-semibold text-[#F5F7FA] text-sm truncate">
                               {p.place_name}
                             </span>
                           </div>
 
-                          <div className="flex-shrink-0">
-                            {p.count === 0 ? (
-                              <span className="text-[11px] bg-slate-800/80 text-slate-400 px-2 py-0.5 rounded-full border border-slate-700/50">
-                                0 loans
-                              </span>
-                            ) : (
-                              <span className="text-xs bg-slate-800 text-slate-300 px-2 py-0.5 rounded-full border border-slate-700 font-medium">
-                                {p.count} {p.count === 1 ? "loan" : "loans"}
-                              </span>
-                            )}
-                          </div>
+                          <span className="text-[11px] bg-[#142439] text-[#C1CCDC] px-2 py-0.5 rounded-full border border-[#2B3D52] font-medium tabular-nums shrink-0">
+                            {p.count} {p.count === 1 ? "loan" : "loans"}
+                          </span>
                         </div>
 
-                        {/* Middle row: Outstanding amount (prominent and never truncated) */}
-                        <div className="flex items-baseline justify-between pt-1">
-                          <span className="text-xs text-slate-400">Outstanding</span>
-                          <div className="flex items-baseline gap-1.5">
-                            <span
-                              className={`text-base sm:text-lg font-bold whitespace-nowrap ${
-                                p.outstanding > 0 ? "text-orange-400" : "text-slate-400"
-                              }`}
-                            >
+                        <div className="flex items-baseline justify-between">
+                          <span className="text-xs text-[#92A5BD]">Outstanding</span>
+                          <div className="flex items-baseline gap-1.5 tabular-nums">
+                            <span className={`text-base font-semibold ${p.outstanding > 0 ? "text-[#F0C979]" : "text-[#92A5BD]"}`}>
                               ₹{formatCurrency(p.outstanding)}
                             </span>
                             {p.percentage > 0 && (
-                              <span className="text-[11px] text-slate-500">
+                              <span className="text-[11px] text-[#92A5BD]">
                                 ({p.percentage}%)
                               </span>
                             )}
                           </div>
                         </div>
 
-                        {/* Progress Bar of share */}
                         {p.outstanding > 0 && (
-                          <div className="w-full bg-slate-800 rounded-full h-1.5 overflow-hidden">
+                          <div className="w-full bg-[#40516A] rounded-full h-1.5 overflow-hidden">
                             <div
-                              className="bg-orange-500/80 h-full rounded-full transition-all duration-300"
+                              className="bg-[#F0C979] h-full rounded-full"
                               style={{ width: `${Math.min(p.percentage || 0, 100)}%` }}
                             />
                           </div>
                         )}
 
-                        {/* Bottom Row: Disbursed & Collected details */}
-                        <div className="flex items-center justify-between text-[11px] text-slate-400 pt-0.5">
+                        <div className="flex items-center justify-between text-[11px] text-[#92A5BD] tabular-nums">
                           {p.count === 0 ? (
-                            <span className="text-slate-500 italic">No active loans in this place</span>
+                            <span className="italic">No active loans in this place</span>
                           ) : (
                             <>
-                              <span className="truncate">
-                                Disbursed: <strong className="text-slate-300 font-medium whitespace-nowrap">₹{formatCurrency(p.loan_amount)}</strong>
+                              <span>
+                                Disbursed: <strong className="text-[#F5F7FA]">₹{formatCurrency(p.loan_amount)}</strong>
                               </span>
-                              <span className="truncate text-right">
-                                Paid: <strong className="text-emerald-400 font-medium whitespace-nowrap">₹{formatCurrency(p.paid_amount)}</strong>
-                                <span className="text-slate-500 ml-1">({p.repaid_percentage}%)</span>
+                              <span>
+                                Paid: <strong className="text-[#92DDBA]">₹{formatCurrency(p.paid_amount)}</strong> ({p.repaid_percentage}%)
                               </span>
                             </>
                           )}
@@ -448,16 +368,16 @@ function OutstandingDrawer({ open, onClose }) {
         </div>
 
         {/* Footer */}
-        <div className="p-4 border-t border-slate-800 bg-slate-900/90 flex justify-between items-center text-xs text-slate-400 flex-shrink-0">
-          <span>{total.count || 0} active loans across {total.places_count || 0} places</span>
+        <div className="p-4 border-t border-[#2B3D52] bg-[#0B111D] flex justify-between items-center text-xs text-[#92A5BD] flex-shrink-0">
+          <span className="tabular-nums">{total.count || 0} active loans across {total.places_count || 0} places</span>
           <button
+            type="button"
             onClick={onClose}
-            className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-lg transition font-medium text-xs"
+            className="fw-btn-secondary px-4 py-2 rounded-xl text-xs cursor-pointer"
           >
             Close
           </button>
         </div>
-
       </div>
     </div>
   );

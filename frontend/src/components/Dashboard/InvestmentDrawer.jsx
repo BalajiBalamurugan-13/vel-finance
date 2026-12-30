@@ -1,39 +1,57 @@
-import { useState } from "react";
+import { useState, useRef } from "react";
 import { addInvestment } from "../../services/dashboardService";
 import { toast } from "react-toastify";
+import { getIstTodayStr } from "../../utils/dateUtils";
+import { getOrCreateOperationKey, clearOperationKey } from "../../utils/idempotency";
 
 function InvestmentDrawer({ open, onClose, onSuccess }) {
-  const today = new Date().toISOString().split("T")[0];
-
   const [amount, setAmount] = useState("");
   const [note, setNote] = useState("");
-  const [date, setDate] = useState(today);
+  const [date, setDate] = useState(() => getIstTodayStr());
   const [loading, setLoading] = useState(false);
+  const pendingOpKeysRef = useRef({});
 
   if (!open) return null;
 
-  const inputStyles = `
-    w-full rounded-xl border border-slate-700/80 bg-[#0f172a]
-    px-4 py-3.5 text-white text-base placeholder:text-slate-500
-    transition-all duration-200
-    focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent
-  `;
-
-  const labelStyles = "block text-sm font-medium text-slate-300 mb-2";
+  const inputStyles = "fw-field w-full px-4 py-3 text-[15px] min-h-[44px]";
+  const labelStyles = "block text-[11px] font-semibold uppercase tracking-wider text-[#C1CCDC] mb-1.5";
 
   async function handleSubmit() {
+    if (loading) return;
     if (!amount || Number(amount) <= 0) {
       toast.error("Enter a valid investment amount");
       return;
     }
+    if (!date) {
+      toast.error("Investment date is required");
+      return;
+    }
+    if (date > getIstTodayStr()) {
+      toast.error("Future-dated investments are not allowed");
+      return;
+    }
+
+    const payloadBase = {
+      amount: Number(amount),
+      note: note.trim(),
+      date: date,
+    };
+    const invSlot = "investment_add";
+    const invKey = getOrCreateOperationKey(
+      pendingOpKeysRef,
+      invSlot,
+      JSON.stringify(payloadBase),
+      "inv"
+    );
 
     setLoading(true);
     try {
       await addInvestment({
-        amount: Number(amount),
-        note: note.trim(),
-        date: date,
+        ...payloadBase,
+        operation_key: invKey,
       });
+
+      clearOperationKey(pendingOpKeysRef, invSlot);
 
       toast.success(
         `Investment of ₹${Number(amount).toLocaleString("en-IN")} recorded`
@@ -41,13 +59,13 @@ function InvestmentDrawer({ open, onClose, onSuccess }) {
 
       setAmount("");
       setNote("");
-      setDate(today);
+      setDate(getIstTodayStr());
 
       if (onSuccess) onSuccess();
       onClose();
     } catch (error) {
       const message =
-        error.response?.data?.detail || "Failed to record investment";
+        error.response?.data?.detail || error.response?.data?.error || "Failed to record investment";
       toast.error(message);
     } finally {
       setLoading(false);
@@ -55,40 +73,35 @@ function InvestmentDrawer({ open, onClose, onSuccess }) {
   }
 
   return (
-    <div className="fixed inset-0 bg-black/40 flex justify-end z-50">
-      <div className="w-full max-w-md bg-slate-900 h-full p-6 overflow-y-auto">
-        {/* Header */}
-        <div className="flex justify-between items-center mb-6">
+    <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true">
+      <div className="fixed inset-0 bg-black/60 backdrop-blur-[2px]" onClick={onClose} />
+      <div className="relative z-10 w-full max-w-md bg-[#101A2A] border-l border-[#40516A] h-full p-5 sm:p-6 overflow-y-auto text-[#F5F7FA] shadow-2xl">
+        <div className="flex justify-between items-start pb-4 mb-5 border-b border-[#2B3D52]">
           <div>
-            <h2 className="text-2xl font-bold text-white">
-              💰 Add Investment
-            </h2>
-            <p className="text-slate-400 mt-1">
-              Record business investment
-            </p>
+            <h2 className="text-xl font-semibold text-[#F5F7FA]">Add Investment</h2>
+            <p className="text-[#92A5BD] text-xs mt-1">Record business investment</p>
           </div>
 
           <button
+            type="button"
             onClick={onClose}
-            className="text-slate-400 hover:text-white transition"
+            aria-label="Close drawer"
+            className="h-9 w-9 grid place-items-center rounded-full border border-[#40516A] bg-[#182434] hover:bg-[#2D3A4A] text-[#C1CCDC] hover:text-[#F5F7FA] transition cursor-pointer"
           >
             ✕
           </button>
         </div>
 
-        {/* Info */}
-        <div className="bg-emerald-900/20 border border-emerald-500/20 rounded-xl p-4 mb-6">
-          <p className="text-sm text-slate-300 leading-relaxed">
-            Investment records actual money being introduced into the business.
-            This permanently increases your Available Cash.
+        <div className="bg-[#182434] border border-[#40516A] rounded-xl p-4 mb-5">
+          <p className="text-xs text-[#C1CCDC] leading-relaxed">
+            Investment records actual money introduced into the business and increases Available Cash.
           </p>
         </div>
 
-        {/* Form */}
-        <div className="space-y-5">
+        <div className="space-y-4">
           <div>
             <label className={labelStyles}>
-              Amount <span className="text-red-400">*</span>
+              Amount <span className="text-[#F09B95]">*</span>
             </label>
             <input
               type="number"
@@ -97,7 +110,7 @@ function InvestmentDrawer({ open, onClose, onSuccess }) {
               value={amount}
               onWheel={(e) => e.target.blur()}
               onChange={(e) => setAmount(e.target.value)}
-              className={inputStyles}
+              className={`${inputStyles} tabular-nums font-semibold`}
             />
           </div>
 
@@ -105,7 +118,7 @@ function InvestmentDrawer({ open, onClose, onSuccess }) {
             <label className={labelStyles}>Note (Optional)</label>
             <input
               type="text"
-              placeholder="e.g. Transition cash, Business capital"
+              placeholder="e.g. Business capital"
               value={note}
               onChange={(e) => setNote(e.target.value)}
               className={inputStyles}
@@ -123,19 +136,16 @@ function InvestmentDrawer({ open, onClose, onSuccess }) {
           </div>
 
           <button
+            type="button"
             onClick={handleSubmit}
             disabled={loading}
-            className={`w-full rounded-xl py-4 text-white font-semibold tracking-wide transition-all duration-200 ${
-              loading
-                ? "bg-slate-600 cursor-wait"
-                : "bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] shadow-lg"
-            }`}
+            className="fw-btn-gold w-full min-h-[48px] rounded-xl py-3.5 text-sm cursor-pointer flex items-center justify-center gap-2"
           >
             {loading ? (
-              <span className="flex items-center justify-center gap-2">
-                <span className="h-4 w-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+              <>
+                <span className="h-4 w-4 border-2 border-[#22190B] border-t-transparent rounded-full animate-spin" />
                 Recording...
-              </span>
+              </>
             ) : (
               "Add Investment"
             )}

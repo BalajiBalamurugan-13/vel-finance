@@ -16,6 +16,7 @@ class CustomerCreate(BaseModel):
     type: str
     loan_given: bool = True
     place_id: Optional[int] = None
+    operation_key: Optional[str] = None
 
 
 class CustomerUpdate(BaseModel):
@@ -26,28 +27,33 @@ class CustomerUpdate(BaseModel):
     place_id: Optional[int] = None
     loan_amount: Optional[int] = None
     loan_date: Optional[str] = None
+    operation_key: Optional[str] = None
 
 
 class CustomerActivate(BaseModel):
     loan_date: str
     due_date: Optional[str] = None
+    operation_key: Optional[str] = None
 
 
 class TransactionCreate(BaseModel):
     customer_id: int
     amount_paid: int
     payment_date: str
+    operation_key: Optional[str] = None
 
 
 class TransactionUpdate(BaseModel):
     amount_paid: int
     payment_date: str
+    operation_key: Optional[str] = None
 
 
 class ExpenseCreate(BaseModel):
     amount: int
     note: str
     date: str
+    operation_key: Optional[str] = None
 
 
 class PlaceCreate(BaseModel):
@@ -79,3 +85,4 @@ class InvestmentCreate(BaseModel):
     amount: int
     note: str = ""
     date: str
+    operation_key: Optional[str] = None

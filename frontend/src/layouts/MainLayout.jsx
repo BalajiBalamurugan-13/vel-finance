@@ -1,75 +1,69 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
+import { Link } from "react-router-dom";
+import { FiMenu } from "react-icons/fi";
 import Sidebar from "../components/Sidebar";
 import LanguageToggle from "../components/LanguageToggle";
-import logoImg from "../assets/Vel finance logo white.png";
+import Logo from "../components/Logo";
+import { useAuth } from "../context/AuthContext";
+import { useLanguage } from "../context/LanguageContext";
 
 function MainLayout({ children }) {
-  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const { user } = useAuth();
+  const { t } = useLanguage();
+
+  const initial = (user?.email || "V").trim().charAt(0).toUpperCase();
+
+  useEffect(() => {
+    function onKeyDown(e) {
+      if (e.key === "Escape" && drawerOpen) {
+        setDrawerOpen(false);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [drawerOpen]);
 
   return (
-    <div className="flex min-h-screen bg-slate-950 text-white relative">
+    <div className="min-h-screen bg-[#101826] text-[#F5F7FA] flex flex-col">
+      {/* Sticky Fieldwork Top Header (68px desktop / 64px mobile) */}
+      <header className="sticky top-0 z-30 h-[64px] lg:h-[68px] bg-[#0B111D]/95 backdrop-blur-md border-b border-[#2B3D52] px-3.5 sm:px-6 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            aria-label={t("fieldwork.open_menu", "Open menu")}
+            title={t("fieldwork.open_menu", "Open menu")}
+            className="h-10 w-10 rounded-full border border-[#40516A] bg-[#182434] hover:bg-[#2D3A4A] hover:border-[#F0C979] text-[#F5F7FA] inline-flex items-center justify-center transition cursor-pointer shrink-0"
+          >
+            <FiMenu size={19} />
+          </button>
 
-      {/* App-Wide Centered Background Watermark with Golden Glow */}
-      <div className="fixed inset-0 flex items-center justify-center pointer-events-none z-0 overflow-hidden" aria-hidden="true">
-        {/* Soft Golden Aura */}
-        <div className="absolute w-[280px] sm:w-[420px] h-[280px] sm:h-[420px] rounded-full bg-amber-500/[0.08] blur-[70px] pointer-events-none" />
+          <Link to="/" className="min-w-0 focus:outline-none">
+            <Logo />
+          </Link>
+        </div>
 
-        <img
-          src={logoImg}
-          alt=""
-          className="w-80 sm:w-[480px] lg:w-[560px] max-w-[85vw] max-h-[75vh] object-contain opacity-[0.20] select-none pointer-events-none transform -translate-x-[2%] translate-y-[2%] filter drop-shadow-[0_0_35px_rgba(245,158,11,0.5)] drop-shadow-[0_0_70px_rgba(217,119,6,0.3)]"
-        />
-      </div>
-
-      {/* Mobile Overlay */}
-      {sidebarOpen && (
-        <div
-          className="fixed inset-0 bg-black/50 z-40 lg:hidden"
-          onClick={() => setSidebarOpen(false)}
-        />
-      )}
-
-      <Sidebar
-        sidebarOpen={sidebarOpen}
-        setSidebarOpen={setSidebarOpen}
-      />
-
-      <main className="flex-1 min-h-screen min-w-0 relative z-10 flex flex-col">
-
-        {/* Mobile Header */}
-        <div className="lg:hidden flex items-center justify-between p-4 border-b border-slate-800 bg-[#111827]/90 backdrop-blur-md sticky top-0 z-30">
-
-          <div className="flex items-center gap-3">
-            <button
-              onClick={() => setSidebarOpen(true)}
-              className="text-2xl p-1 text-slate-300 hover:text-white"
-              aria-label="Open menu"
-            >
-              ☰
-            </button>
-
-            <div className="flex items-center gap-2.5">
-              <img
-                src={logoImg}
-                alt="VEL Finance"
-                className="w-8 h-8 object-contain shrink-0 filter drop-shadow-[0_0_8px_rgba(245,158,11,0.85)] drop-shadow-[0_0_16px_rgba(234,179,8,0.5)]"
-              />
-              <h1 className="text-base font-bold text-white tracking-tight">
-                VEL <span className="text-emerald-400">Finance</span>
-              </h1>
-            </div>
-          </div>
-
+        <div className="flex items-center gap-2.5 shrink-0">
           <LanguageToggle />
-
+          <div
+            className="hidden sm:grid place-items-center h-9 w-9 rounded-full bg-[#2D3A4A] border border-[#635C40] text-[#F0C979] text-sm font-bold shrink-0"
+            title={user?.email || "VEL Finance"}
+            aria-label={user?.email || "Signed in user"}
+          >
+            {initial}
+          </div>
         </div>
+      </header>
 
-        <div className="p-4 lg:p-8 flex-1">
+      {/* Body Grid: Desktop compact rail + main content */}
+      <div className="flex flex-1 min-w-0">
+        <Sidebar drawerOpen={drawerOpen} setDrawerOpen={setDrawerOpen} />
+
+        <main className="flex-1 min-w-0 px-4 py-5 sm:px-6 lg:px-7 lg:py-6 pb-10">
           {children}
-        </div>
-
-      </main>
-
+        </main>
+      </div>
     </div>
   );
 }

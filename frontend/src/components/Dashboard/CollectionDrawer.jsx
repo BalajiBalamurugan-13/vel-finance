@@ -37,51 +37,39 @@ function CollectionDrawer({
             headers={[]}
         >
 
-            {/* Search Box */}
-            <div className="mb-5">
-                <input
-                    type="text"
-                    placeholder={t("customers.search_placeholder")}
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    className="
-                        w-full
-                        bg-slate-900
-                        border
-                        border-slate-700
-                        rounded-lg
-                        px-4
-                        py-3
-                        text-white
-                        placeholder:text-slate-500
-                        focus:outline-none
-                        focus:border-emerald-500
-                    "
-                />
-            </div>
-            <div
-                className="grid gap-2 px-2 mb-3 text-xs font-semibold text-slate-400 uppercase"
-                style={{ gridTemplateColumns: "55px 80px 1fr 80px" }}
-            >
-                <div>{t("dashboard.customer_id")}</div>
-                <div>{t("dashboard.name")}</div>
-                <div>{t("customers.place")}</div>
-                <div className="text-right">{t("dashboard.amount")}</div>
-            </div>
+      {/* Search Box */}
+      <div className="mb-4">
+        <input
+          type="text"
+          placeholder={t("customers.search_placeholder")}
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          className="fw-field w-full px-4 py-2.5 text-sm"
+        />
+      </div>
+      <div
+        className="grid gap-2 px-1 pb-2 border-b border-[#2B3D52] text-[10px] font-semibold text-[#92A5BD] uppercase tracking-wider"
+        style={{ gridTemplateColumns: "55px 1fr 1fr 84px" }}
+      >
+        <div>{t("dashboard.customer_id")}</div>
+        <div>{t("dashboard.name")}</div>
+        <div>{t("customers.place")}</div>
+        <div className="text-right">{t("dashboard.amount")}</div>
+      </div>
 
-            {/* Empty State */}
-            {filteredCollections.length === 0 ? (
-                <div className="text-center text-gray-400 py-10">
-                    {t("dashboard.no_collections_yet")}
-                </div>
-            ) : (
-                filteredCollections.map((payment) => (
-                    <CollectionCard
-                        key={payment.created_at || payment.id}
-                        payment={payment}
-                    />
-                ))
-            )}
+      {/* Empty State */}
+      {filteredCollections.length === 0 ? (
+        <div className="text-center text-[#92A5BD] py-10 text-sm">
+          {t("dashboard.no_collections_yet")}
+        </div>
+      ) : (
+        filteredCollections.map((payment) => (
+          <CollectionCard
+            key={payment.created_at || payment.id}
+            payment={payment}
+          />
+        ))
+      )}
 
         </DetailDrawer>
     );

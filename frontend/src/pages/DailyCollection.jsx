@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { Link } from "react-router-dom";
 import PageHeader from "../components/PageHeader";
 import { getDailySheet, addPayment, deletePayment } from "../services/transactionService";
@@ -19,24 +19,30 @@ import {
   FiRotateCcw,
 } from "react-icons/fi";
 
-function toInputDate(date) {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
+import { getIstTodayStr, addDaysToIstDate } from "../utils/dateUtils";
+import { getOrCreateOperationKey, clearOperationKey } from "../utils/idempotency";
+import DataFreshnessBadge from "../components/DataFreshnessBadge";
+import { getCacheMeta, formatVerifiedTimeIst } from "../utils/clientCache";
+import { useVisibilityRevalidate } from "../utils/useVisibilityRevalidate";
+
+const EMPTY_SHEET = {
+  places: [],
+  customers: [],
+  summary: { total_customers: 0, collected_count: 0, total_collected: 0, total_expected_daily: 0 },
+};
 
 export default function DailyCollection() {
   const { t } = useLanguage();
-  const [selectedDate, setSelectedDate] = useState(() => toInputDate(new Date()));
+  const [selectedDate, setSelectedDate] = useState(() => getIstTodayStr());
   const [loading, setLoading] = useState(true);
-  const [sheetData, setSheetData] = useState({
-    places: [],
-    customers: [],
-    summary: { total_customers: 0, collected_count: 0, total_collected: 0, total_expected_daily: 0 },
-  });
+  const [refreshing, setRefreshing] = useState(false);
+  const [hasLoaded, setHasLoaded] = useState(false);
+  const [loadError, setLoadError] = useState(null);
+  const [verifiedAt, setVerifiedAt] = useState(null);
+  const [sheetData, setSheetData] = useState(EMPTY_SHEET);
   const [selectedPlaceId, setSelectedPlaceId] = useState("all");
   const [selectedSession, setSelectedSession] = useState("all"); // "all" | "morning" | "evening"
+  const [statusFilter, setStatusFilter] = useState("all"); // "all" | "pending" | "paid"
   const [search, setSearch] = useState("");
   const [inputAmounts, setInputAmounts] = useState({});
   const [submittingCid, setSubmittingCid] = useState(null);
@@ -46,34 +52,80 @@ export default function DailyCollection() {
   const [customerDetails, setCustomerDetails] = useState(null);
 
   const inputRefs = useRef({});
+  const pendingOpKeysRef = useRef({});
+  const sheetRequestIdRef = useRef(0);
+  const lastLoadedDateRef = useRef(null);
+  const hasLoadedRef = useRef(false);
 
-  // Fetch sheet data on date change
-  async function loadSheet(dateToFetch) {
-    setLoading(true);
-    try {
-      const data = await getDailySheet(dateToFetch || selectedDate);
-      if (data && !data.error) {
-        setSheetData(data);
-        // Pre-fill input amounts with daily_installment for unpaid customers
-        const initial = {};
-        (data.customers || []).forEach((c) => {
-          if (!c.today_paid && c.daily_installment > 0) {
-            initial[c.customer_id] = String(c.daily_installment);
-          }
-        });
-        setInputAmounts((prev) => ({ ...initial, ...prev }));
-      }
-    } catch (err) {
-      console.error("Failed to load daily sheet:", err);
-      toast.error(t("common.error"));
-    } finally {
-      setLoading(false);
+  // Fetch sheet data on date change (prevents stale out-of-order responses & cross-date input leaks)
+  const loadSheet = useCallback(async (dateToFetch, forceRefresh = false) => {
+    const targetDate = dateToFetch || selectedDate;
+    const reqId = ++sheetRequestIdRef.current;
+    const dateChanged = lastLoadedDateRef.current !== null && lastLoadedDateRef.current !== targetDate;
+    setLoadError(null);
+    if (dateChanged) {
+      hasLoadedRef.current = false;
+      setHasLoaded(false);
+      setSheetData(EMPTY_SHEET);
+      setVerifiedAt(null);
     }
-  }
+    if (forceRefresh && !dateChanged && hasLoadedRef.current) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
+    try {
+      const data = await getDailySheet(targetDate, { forceRefresh: forceRefresh || dateChanged });
+      if (reqId !== sheetRequestIdRef.current) return;
+      if (!data || data.error) {
+        throw new Error(data?.error || "Empty daily sheet response");
+      }
+      lastLoadedDateRef.current = targetDate;
+      hasLoadedRef.current = true;
+      setHasLoaded(true);
+      setSheetData(data);
+      setVerifiedAt(getCacheMeta(`daily-sheet:${targetDate}`)?.verifiedAt || new Date().toISOString());
+      // Pre-fill input amounts with daily_installment for unpaid customers
+      const initial = {};
+      (data.customers || []).forEach((c) => {
+        if (!c.today_paid && c.daily_installment > 0) {
+          initial[c.customer_id] = String(c.daily_installment);
+        }
+      });
+      setInputAmounts((prev) => (dateChanged ? initial : { ...initial, ...prev }));
+    } catch (err) {
+      if (reqId !== sheetRequestIdRef.current) return;
+      console.error("Failed to load daily sheet:", err);
+      setLoadError("load_failed");
+      toast.error(t("daily_collection.load_failed", "Failed to load daily collection sheet."));
+    } finally {
+      if (reqId === sheetRequestIdRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    }
+  }, [selectedDate, t]);
 
   useEffect(() => {
-    loadSheet(selectedDate);
-  }, [selectedDate]);
+    const timer = setTimeout(() => {
+      loadSheet(selectedDate, false);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [selectedDate, loadSheet]);
+
+  // Zero-polling: revalidate end-to-end when returning after >=30s or IST midnight rollover
+  useVisibilityRevalidate(
+    useCallback(
+      ({ rolledOver, newIstDate }) => {
+        if (rolledOver && selectedDate < newIstDate) {
+          setSelectedDate(newIstDate);
+        } else {
+          loadSheet(selectedDate, true);
+        }
+      },
+      [selectedDate, loadSheet]
+    )
+  );
 
   // Open Customer Drawer
   async function openCustomer(customerId, showLoading = true) {
@@ -87,8 +139,14 @@ export default function DailyCollection() {
     }
   }
 
-  // Handle single collection payment
+  // Handle single collection payment (no optimistic state change before server confirms)
   async function handleCollect(customer, customAmount = null) {
+    if (submittingCid === customer.customer_id) return;
+    if (loadError || !hasLoaded) {
+      toast.warning(t("daily_collection.writes_paused", "Refresh data before recording or undoing payments."));
+      return;
+    }
+
     const rawAmt = customAmount !== null ? customAmount : inputAmounts[customer.customer_id];
     const amt = Number(rawAmt);
 
@@ -97,29 +155,39 @@ export default function DailyCollection() {
       return;
     }
 
+    const paySlot = `pay_${customer.customer_id}`;
+    const paySig = JSON.stringify({ c: customer.customer_id, a: amt, d: selectedDate });
+    const payKey = getOrCreateOperationKey(pendingOpKeysRef, paySlot, paySig, paySlot);
+
     setSubmittingCid(customer.customer_id);
     try {
       const res = await addPayment({
         customer_id: customer.customer_id,
         amount_paid: amt,
         payment_date: selectedDate,
+        operation_key: payKey,
       });
+
+      clearOperationKey(pendingOpKeysRef, paySlot);
+
+      const insertedTx = Array.isArray(res) ? res[0] : res;
+      if (!insertedTx?.id) {
+        throw new Error("Server did not confirm payment transaction ID.");
+      }
+      const realTxId = insertedTx.id;
+      const serverBalance = insertedTx.balance;
 
       toast.success(`₹${amt} ${t("daily_collection.paid_badge")}`);
 
-      // Extract real transaction ID from backend response (Supabase returns array or object)
-      const insertedTx = Array.isArray(res) ? res[0] : res;
-      const realTxId = insertedTx?.id || null;
-
-      // Optimistically update local sheet data
+      // Update local sheet strictly from confirmed server response
       setSheetData((prev) => {
         const updatedCusts = prev.customers.map((c) => {
           if (c.customer_id === customer.customer_id) {
             return {
               ...c,
               today_paid: (c.today_paid || 0) + amt,
-              today_tx_id: realTxId || c.today_tx_id,
-              balance: Math.max(0, c.balance - amt),
+              today_tx_id: realTxId,
+              balance: serverBalance !== undefined ? serverBalance : Math.max(0, c.balance - amt),
             };
           }
           return c;
@@ -145,7 +213,8 @@ export default function DailyCollection() {
       }, 50);
     } catch (err) {
       console.error("Failed to add payment:", err);
-      toast.error("Failed to collect payment");
+      const msg = err?.response?.data?.detail || err?.response?.data?.error || err?.message || "Failed to collect payment";
+      toast.error(msg);
     } finally {
       setSubmittingCid(null);
     }
@@ -168,6 +237,10 @@ export default function DailyCollection() {
 
   // Undo / Delete payment
   async function handleUndo(customer) {
+    if (loadError || !hasLoaded) {
+      toast.warning(t("daily_collection.writes_paused", "Refresh data before recording or undoing payments."));
+      return;
+    }
     if (!window.confirm(`${customer.name} - ₹${customer.today_paid} ${t("daily_collection.undo")}?`)) {
       return;
     }
@@ -197,14 +270,18 @@ export default function DailyCollection() {
         return;
       }
 
-      await deletePayment(txIdToDelete);
+      const undoSlot = `undo_${txIdToDelete}`;
+      const undoKey = getOrCreateOperationKey(pendingOpKeysRef, undoSlot, String(txIdToDelete), undoSlot);
+      await deletePayment(txIdToDelete, undoKey);
+      clearOperationKey(pendingOpKeysRef, undoSlot);
       toast.info(t("daily_collection.undo") + " " + t("common.success"));
 
       // Refresh sheet to ensure balances and cashbook are perfectly sync'd
-      await loadSheet(selectedDate);
+      await loadSheet(selectedDate, true);
     } catch (err) {
       console.error("Failed to undo payment:", err);
-      toast.error(t("common.error"));
+      const msg = err?.response?.data?.detail || err?.response?.data?.error || t("common.error");
+      toast.error(msg);
     } finally {
       setSubmittingCid(null);
     }
@@ -259,6 +336,12 @@ export default function DailyCollection() {
       }
     }
 
+    if (statusFilter === "pending") {
+      list = list.filter((c) => !((c.today_paid || 0) > 0));
+    } else if (statusFilter === "paid") {
+      list = list.filter((c) => (c.today_paid || 0) > 0);
+    }
+
     if (search.trim()) {
       const q = search.toLowerCase().trim();
       list = list.filter(
@@ -272,7 +355,7 @@ export default function DailyCollection() {
     }
 
     return list;
-  }, [sheetData.customers, selectedSession, selectedPlaceId, search]);
+  }, [sheetData.customers, selectedSession, selectedPlaceId, statusFilter, search]);
 
   // Compute place stats for place tabs
   const placeStats = useMemo(() => {
@@ -302,201 +385,288 @@ export default function DailyCollection() {
   const prevPlace = currentPlaceIndex > 0 ? activePlaces[currentPlaceIndex - 1] : null;
   const nextPlace = currentPlaceIndex >= 0 && currentPlaceIndex < activePlaces.length - 1 ? activePlaces[currentPlaceIndex + 1] : null;
 
-  // Quick date jump
+  // Quick date jump (IST business day)
   function setDateOffset(offset) {
-    const d = new Date();
-    d.setDate(d.getDate() + offset);
-    setSelectedDate(toInputDate(d));
+    setSelectedDate(addDaysToIstDate(getIstTodayStr(), offset));
   }
+
+  const pendingCountTotal = Math.max(
+    0,
+    (sheetData.summary.total_customers || 0) - (sheetData.summary.collected_count || 0)
+  );
+
+  // Group displayed customers by route/place order while preserving exact backend priority
+  const routeGroups = useMemo(() => {
+    const map = new Map();
+    displayedCustomers.forEach((c) => {
+      const key = c.place_id != null ? String(c.place_id) : "unassigned";
+      if (!map.has(key)) {
+        map.set(key, {
+          key,
+          name: c.place_name || "Unassigned",
+          session: c.place_session || "morning",
+          items: [],
+        });
+      }
+      map.get(key).items.push(c);
+    });
+
+    const ordered = [];
+    (sheetData.places || []).forEach((p) => {
+      const k = String(p.id);
+      if (map.has(k)) {
+        ordered.push(map.get(k));
+        map.delete(k);
+      }
+    });
+    map.forEach((group) => ordered.push(group));
+    return ordered;
+  }, [displayedCustomers, sheetData.places]);
 
   const progressPercent = sheetData.summary.total_customers > 0
     ? Math.round((sheetData.summary.collected_count / sheetData.summary.total_customers) * 100)
     : 0;
 
   return (
-    <div className="space-y-6">
-      {/* Header and Quick Links */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+    <div className="max-w-[1160px] mx-auto space-y-5">
+      {/* Header & Freshness */}
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-3">
         <PageHeader
+          eyebrow={t("fieldwork.route_order", "Route order")}
           title={t("daily_collection.title")}
           subtitle={t("daily_collection.subtitle")}
         />
 
-        <div className="flex items-center gap-2 self-start md:self-auto">
+        <div className="flex flex-wrap items-center gap-2.5 self-start md:self-auto mb-1">
+          <DataFreshnessBadge
+            verifiedAt={verifiedAt}
+            refreshing={refreshing}
+            onRefresh={() => loadSheet(selectedDate, true)}
+          />
           <Link
             to="/collection-sheet"
-            className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition"
+            className="fw-btn-secondary flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs"
           >
-            <FiPrinter size={15} />
+            <FiPrinter size={14} />
             <span>{t("daily_collection.print_sheet_link")}</span>
           </Link>
         </div>
       </div>
 
-      {/* Date Bar & Top Metrics */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-        {/* Date Selector Box */}
-        <div className="bg-[#111827] border border-slate-800 rounded-2xl p-4 flex flex-col justify-between">
-          <div className="text-xs font-medium text-slate-400 mb-1.5 flex items-center gap-1.5">
-            <FiCalendar size={14} className="text-emerald-400" />
-            <span>{t("daily_collection.select_date")}</span>
+      {/* Fieldwork Collection Summary Bar */}
+      {(() => {
+        const statsUnknown = !hasLoaded && Boolean(loadError);
+        return (
+          <section className="fw-collectionbar p-4 sm:p-5 grid grid-cols-3 gap-0 text-[#FFF7E9]">
+            <div className="pr-3 sm:pr-5 border-r border-white/15 min-w-0">
+              <span className="block text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#E6EDEA]">
+                {t("fieldwork.received", "Received")}
+              </span>
+              <strong className="block text-[20px] sm:text-[28px] font-semibold text-[#F4D28C] tracking-tight tabular-nums mt-1 truncate">
+                {statsUnknown ? "—" : `₹${(sheetData.summary.total_collected || 0).toLocaleString("en-IN")}`}
+              </strong>
+              <small className="hidden sm:block text-[11px] text-[#E6EDEA]/80 tabular-nums">
+                {t("daily_collection.expected_daily")}: {statsUnknown ? "—" : `₹${(sheetData.summary.total_expected_daily || 0).toLocaleString("en-IN")}`}
+              </small>
+            </div>
+
+            <div className="px-3 sm:px-5 border-r border-white/15 min-w-0">
+              <span className="block text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#E6EDEA]">
+                {t("fieldwork.paid", "Paid")}
+              </span>
+              <strong className="block text-[20px] sm:text-[28px] font-semibold text-[#FFF7E9] tracking-tight tabular-nums mt-1">
+                {statsUnknown ? "—" : sheetData.summary.collected_count}
+              </strong>
+              <small className="hidden sm:block text-[11px] text-[#E6EDEA]/80 tabular-nums">
+                {statsUnknown ? "—" : `${progressPercent}% of ${sheetData.summary.total_customers}`}
+              </small>
+            </div>
+
+            <div className="pl-3 sm:pl-5 min-w-0">
+              <span className="block text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#E6EDEA]">
+                {t("fieldwork.pending", "Pending")}
+              </span>
+              <strong className="block text-[20px] sm:text-[28px] font-semibold text-[#FFF7E9] tracking-tight tabular-nums mt-1">
+                {statsUnknown ? "—" : pendingCountTotal}
+              </strong>
+              <small className="hidden sm:block text-[11px] text-[#E6EDEA]/80 tabular-nums">
+                {statsUnknown
+                  ? "—"
+                  : `${activePlaces.filter((p) => placeStats[p.id]?.collected === placeStats[p.id]?.total).length}/${activePlaces.length} routes done`}
+              </small>
+            </div>
+
+            <div className="col-span-3 h-[6px] bg-white/15 rounded-full mt-3.5 overflow-hidden">
+              <div
+                className="h-full bg-[#EBC77A] rounded-full transition-all duration-500"
+                style={{ width: `${statsUnknown ? 0 : progressPercent}%` }}
+              />
+            </div>
+          </section>
+        );
+      })()}
+
+      {/* Non-destructive stale warning banner when refresh fails after a valid load */}
+      {loadError && hasLoaded && (
+        <div
+          role="alert"
+          className="rounded-xl border border-[#635C40] bg-[#2E281B] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-[#F5C478]"
+        >
+          <span className="inline-flex items-center gap-2 min-w-0">
+            <FiAlertCircle size={15} className="shrink-0" />
+            <span>
+              {t(
+                "daily_collection.stale_warning",
+                "Could not refresh. Showing last verified data; payments are paused until refreshed."
+              )}
+              {verifiedAt ? ` (${formatVerifiedTimeIst(verifiedAt)})` : ""}
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={() => loadSheet(selectedDate, true)}
+            className="fw-btn-secondary px-3 py-1.5 rounded-lg text-xs cursor-pointer shrink-0"
+          >
+            {t("daily_collection.retry", "Retry")}
+          </button>
+        </div>
+      )}
+
+      {/* Compact Filter Bar: Search, Date & Yesterday/Today */}
+      <div className="space-y-3">
+        <div className="flex flex-col sm:flex-row gap-2.5">
+          <div className="fw-field flex items-center gap-2 px-3 flex-1 min-w-0 min-h-[44px]">
+            <FiSearch className="text-[#92A5BD] shrink-0" size={16} />
+            <input
+              type="text"
+              placeholder={t("daily_collection.search_placeholder")}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="bg-transparent border-none outline-none text-[#F5F7FA] placeholder:text-[#92A5BD]/80 text-[13px] w-full py-2 min-w-0"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch("")}
+                className="text-xs text-[#92A5BD] hover:text-[#F5F7FA] px-1 cursor-pointer"
+                aria-label="Clear search"
+              >
+                ✕
+              </button>
+            )}
           </div>
-          <input
-            type="date"
-            value={selectedDate}
-            onChange={(e) => setSelectedDate(e.target.value)}
-            className="w-full bg-[#0b101b] border border-slate-700/80 rounded-xl px-3 py-2 text-white font-semibold text-sm color-scheme-dark focus:outline-none focus:ring-2 focus:ring-emerald-500"
-          />
-          <div className="flex gap-2 mt-2">
+
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="relative flex items-center fw-field px-2.5 min-h-[44px] flex-1 sm:flex-initial">
+              <FiCalendar size={14} className="text-[#F0C979] shrink-0 mr-1.5" />
+              <input
+                type="date"
+                value={selectedDate}
+                onChange={(e) => setSelectedDate(e.target.value)}
+                className="bg-transparent border-none outline-none text-[#F5F7FA] font-semibold text-xs color-scheme-dark cursor-pointer"
+                aria-label={t("daily_collection.select_date")}
+              />
+            </div>
+
             <button
               type="button"
               onClick={() => setDateOffset(-1)}
-              className="flex-1 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium transition"
+              className="min-h-[44px] px-3 rounded-[11px] bg-[#223347] hover:bg-[#2D3A4A] border border-[#40516A] text-[#C1CCDC] text-xs font-semibold transition cursor-pointer whitespace-nowrap"
             >
               நேற்று
             </button>
             <button
               type="button"
               onClick={() => setDateOffset(0)}
-              className="flex-1 py-1 rounded-lg bg-emerald-600/30 hover:bg-emerald-600/40 text-emerald-300 border border-emerald-500/40 text-xs font-semibold transition"
+              className="min-h-[44px] px-3 rounded-[11px] bg-[#2D3A4A] hover:bg-[#31465E] border border-[#635C40] text-[#F0C979] text-xs font-bold transition cursor-pointer whitespace-nowrap"
             >
               இன்று
             </button>
           </div>
         </div>
 
-        {/* Total Collected Metric */}
-        <div className="bg-[#111827] border border-slate-800 rounded-2xl p-4 flex flex-col justify-center">
-          <span className="text-xs font-medium text-slate-400">
-            {t("daily_collection.total_collected_today")}
-          </span>
-          <span className="text-2xl lg:text-3xl font-bold text-emerald-400 mt-1">
-            ₹{(sheetData.summary.total_collected || 0).toLocaleString("en-IN")}
-          </span>
-          <span className="text-[11px] text-slate-400 mt-1">
-            {t("daily_collection.expected_daily")}: ₹{(sheetData.summary.total_expected_daily || 0).toLocaleString("en-IN")}
-          </span>
-        </div>
-
-        {/* Route Progress Metric */}
-        <div className="bg-[#111827] border border-slate-800 rounded-2xl p-4 flex flex-col justify-center md:col-span-2">
-          <div className="flex justify-between items-center text-xs font-medium mb-2">
-            <span className="text-slate-400">{t("daily_collection.route_progress")}</span>
-            <span className="text-white font-bold">
-              {sheetData.summary.collected_count} / {sheetData.summary.total_customers} ({progressPercent}%)
-            </span>
+        {/* Status Segmented Pills (All / Pending / Paid) + Session Chips */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {[
+              { id: "all", label: t("common.all", "All"), count: sheetData.summary.total_customers || 0 },
+              { id: "pending", label: t("fieldwork.pending", "Pending"), count: pendingCountTotal },
+              { id: "paid", label: t("fieldwork.paid", "Paid"), count: sheetData.summary.collected_count || 0 },
+            ].map((pill) => {
+              const active = statusFilter === pill.id;
+              return (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => setStatusFilter(pill.id)}
+                  className={`px-3 py-1.5 rounded-full text-xs font-semibold transition border cursor-pointer tabular-nums ${
+                    active
+                      ? "bg-[#2D3A4A] border-[#635C40] text-[#F0C979]"
+                      : "bg-transparent border-transparent text-[#C1CCDC] hover:bg-[#182434]"
+                  }`}
+                >
+                  {pill.label} ({pill.count})
+                </button>
+              );
+            })}
           </div>
-          <div className="w-full h-3 bg-slate-800 rounded-full overflow-hidden">
-            <div
-              className="h-full bg-gradient-to-r from-emerald-500 to-teal-400 rounded-full transition-all duration-500"
-              style={{ width: `${progressPercent}%` }}
-            />
-          </div>
-          <span className="text-[11px] text-slate-400 mt-2">
-            {activePlaces.filter((p) => placeStats[p.id]?.collected === placeStats[p.id]?.total).length} / {activePlaces.length} ஊர்களில் வசூல் முடிந்தது
-          </span>
-        </div>
-      </div>
 
-      {/* Session Filter Bar, Place Filter Bar & Search */}
-      <div className="space-y-3">
-        {/* Morning / Evening / All Session Selector */}
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => handleSelectSession("all")}
-            className={`flex-1 sm:flex-initial flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold transition-all border ${
-              selectedSession === "all"
-                ? "bg-slate-700 text-white border-slate-600 shadow-md font-bold ring-1 ring-white/20"
-                : "bg-[#111827] text-slate-300 border-slate-800 hover:border-slate-700 hover:text-white"
-            }`}
-          >
-            <span>📋</span>
-            <span>{t("daily_collection.all_sessions")}</span>
-            <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-black/30 text-slate-300 font-bold">
-              {sheetData.summary.collected_count}/{sheetData.summary.total_customers}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleSelectSession("morning")}
-            className={`flex-1 sm:flex-initial flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold transition-all border ${
-              selectedSession === "morning"
-                ? "bg-gradient-to-r from-sky-600 to-blue-600 text-white border-sky-400 shadow-md shadow-sky-900/30 font-bold ring-1 ring-sky-300/40"
-                : "bg-[#111827] text-sky-400 border-sky-950/60 hover:border-sky-800 hover:bg-sky-950/30"
-            }`}
-          >
-            <span>🌅</span>
-            <span>{t("daily_collection.morning")}</span>
-            <span
-              className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
-                selectedSession === "morning" ? "bg-black/30 text-white" : "bg-sky-950 text-sky-300"
-              }`}
-            >
-              {sessionStats.morning.collected}/{sessionStats.morning.total}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleSelectSession("evening")}
-            className={`flex-1 sm:flex-initial flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold transition-all border ${
-              selectedSession === "evening"
-                ? "bg-gradient-to-r from-amber-600 to-orange-600 text-white border-amber-400 shadow-md shadow-amber-900/30 font-bold ring-1 ring-amber-300/40"
-                : "bg-[#111827] text-amber-400 border-amber-950/60 hover:border-amber-800 hover:bg-amber-950/30"
-            }`}
-          >
-            <span>🌇</span>
-            <span>{t("daily_collection.evening")}</span>
-            <span
-              className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
-                selectedSession === "evening" ? "bg-black/30 text-white" : "bg-amber-950 text-amber-300"
-              }`}
-            >
-              {sessionStats.evening.collected}/{sessionStats.evening.total}
-            </span>
-          </button>
-        </div>
-
-        {/* Search Input */}
-        <div className="relative">
-          <FiSearch className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-500" size={17} />
-          <input
-            type="text"
-            placeholder={t("daily_collection.search_placeholder")}
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="w-full bg-[#111827] border border-slate-700/80 rounded-xl pl-11 pr-4 py-3 text-white placeholder:text-slate-500 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 transition"
-          />
-          {search && (
+          <div className="flex items-center gap-1.5 flex-wrap">
             <button
-              onClick={() => setSearch("")}
-              className="absolute right-4 top-1/2 -translate-y-1/2 text-xs text-slate-400 hover:text-white"
+              type="button"
+              onClick={() => handleSelectSession("all")}
+              className={`px-3 py-1.5 rounded-full text-[11px] font-semibold transition border cursor-pointer tabular-nums ${
+                selectedSession === "all"
+                  ? "bg-[#2D3A4A] border-[#635C40] text-[#F0C979]"
+                  : "bg-[#182434] border-[#2B3D52] text-[#C1CCDC] hover:border-[#40516A]"
+              }`}
             >
-              ✕
+              {t("daily_collection.all_sessions")} ({sheetData.summary.collected_count}/{sheetData.summary.total_customers})
             </button>
-          )}
+            <button
+              type="button"
+              onClick={() => handleSelectSession("morning")}
+              className={`px-3 py-1.5 rounded-full text-[11px] font-semibold transition border cursor-pointer tabular-nums ${
+                selectedSession === "morning"
+                  ? "bg-[#2D3A4A] border-[#635C40] text-[#F0C979]"
+                  : "bg-[#182434] border-[#2B3D52] text-[#C1CCDC] hover:border-[#40516A]"
+              }`}
+            >
+              🌅 {t("daily_collection.morning")} ({sessionStats.morning.collected}/{sessionStats.morning.total})
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectSession("evening")}
+              className={`px-3 py-1.5 rounded-full text-[11px] font-semibold transition border cursor-pointer tabular-nums ${
+                selectedSession === "evening"
+                  ? "bg-[#2D3A4A] border-[#635C40] text-[#F0C979]"
+                  : "bg-[#182434] border-[#2B3D52] text-[#C1CCDC] hover:border-[#40516A]"
+              }`}
+            >
+              🌇 {t("daily_collection.evening")} ({sessionStats.evening.collected}/{sessionStats.evening.total})
+            </button>
+          </div>
         </div>
 
-        {/* Place Selection Chips (Horizontal Scroll) */}
-        <div className="flex gap-2 overflow-x-auto pb-2 scrollbar-none">
+        {/* Place Selection Chips (Horizontal Scroll in Route Order) */}
+        <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
           <button
+            type="button"
             onClick={() => setSelectedPlaceId("all")}
-            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-all border ${
+            className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition border cursor-pointer ${
               selectedPlaceId === "all"
-                ? "bg-emerald-600 text-white border-emerald-500 shadow-md font-bold"
-                : "bg-[#111827] text-slate-300 border-slate-800 hover:border-slate-700 hover:text-white"
+                ? "bg-[#2D3A4A] text-[#F0C979] border-[#635C40]"
+                : "bg-[#182434] text-[#C1CCDC] border-[#2B3D52] hover:border-[#40516A]"
             }`}
           >
             <span>
               {selectedSession === "morning"
-                ? `🌅 ${t("daily_collection.morning")}`
+                ? t("daily_collection.morning")
                 : selectedSession === "evening"
-                ? `🌇 ${t("daily_collection.evening")}`
+                ? t("daily_collection.evening")
                 : t("daily_collection.all_places")}
             </span>
-            <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-black/30 font-bold">
+            <span className="text-[10px] opacity-80 tabular-nums">
               {selectedSession === "morning"
                 ? `${sessionStats.morning.collected}/${sessionStats.morning.total}`
                 : selectedSession === "evening"
@@ -513,25 +683,18 @@ export default function DailyCollection() {
             return (
               <button
                 key={place.id}
+                type="button"
                 onClick={() => setSelectedPlaceId(String(place.id))}
-                className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-all border ${
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition border cursor-pointer ${
                   isSelected
-                    ? "bg-emerald-600 text-white border-emerald-500 shadow-md font-bold"
+                    ? "bg-[#2D3A4A] text-[#F0C979] border-[#635C40]"
                     : isDone
-                    ? "bg-[#111827] text-emerald-400 border-emerald-900/60 hover:border-emerald-600"
-                    : "bg-[#111827] text-slate-300 border-slate-800 hover:border-slate-700 hover:text-white"
+                    ? "bg-[#182434] text-[#92DDBA] border-[#40516A]"
+                    : "bg-[#182434] text-[#C1CCDC] border-[#2B3D52] hover:border-[#40516A]"
                 }`}
               >
                 <span>{place.name}</span>
-                <span
-                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
-                    isSelected
-                      ? "bg-black/30 text-white"
-                      : isDone
-                      ? "bg-emerald-950/80 text-emerald-300"
-                      : "bg-slate-800 text-slate-300"
-                  }`}
-                >
+                <span className="text-[10px] opacity-85 tabular-nums">
                   {isDone ? `✓ ${stats.total}` : `${stats.collected}/${stats.total}`}
                 </span>
               </button>
@@ -540,236 +703,273 @@ export default function DailyCollection() {
         </div>
       </div>
 
-      {/* Place Stepper (When a single place is selected) */}
+      {/* Place Stepper (Single place selected) */}
       {selectedPlaceId !== "all" && (
-        <div className="flex items-center justify-between bg-[#111827] border border-slate-800 rounded-xl px-4 py-2.5 text-xs">
+        <div className="flex items-center justify-between bg-[#182434] border border-[#2B3D52] rounded-xl px-4 py-2.5 text-xs">
           {prevPlace ? (
             <button
+              type="button"
               onClick={() => setSelectedPlaceId(String(prevPlace.id))}
-              className="flex items-center gap-1.5 text-slate-400 hover:text-white transition font-medium"
+              className="flex items-center gap-1.5 text-[#C1CCDC] hover:text-[#F5F7FA] transition font-medium cursor-pointer"
             >
               <FiArrowLeft size={14} />
               <span>{prevPlace.name}</span>
             </button>
-          ) : <div />}
+          ) : (
+            <div />
+          )}
 
-          <span className="font-semibold text-emerald-400 text-sm">
+          <span className="font-semibold text-[#F0C979] text-sm">
             {activePlaces.find((p) => p.id === Number(selectedPlaceId))?.name}
           </span>
 
           {nextPlace ? (
             <button
+              type="button"
               onClick={() => setSelectedPlaceId(String(nextPlace.id))}
-              className="flex items-center gap-1.5 text-emerald-400 hover:text-emerald-300 transition font-semibold"
+              className="flex items-center gap-1.5 text-[#F0C979] hover:text-[#F5F7FA] transition font-semibold cursor-pointer"
             >
               <span>{nextPlace.name}</span>
               <FiArrowRight size={14} />
             </button>
-          ) : <div />}
+          ) : (
+            <div />
+          )}
         </div>
       )}
 
-      {/* Customer List / Table */}
+      {/* Customer List (Grouped in Route Order) */}
       {loading ? (
-        <div className="py-20 text-center text-slate-400">
-          <div className="animate-spin w-8 h-8 border-2 border-emerald-500 border-t-transparent rounded-full mx-auto mb-3" />
+        <div className="py-20 text-center text-[#C1CCDC]">
+          <div className="animate-spin w-8 h-8 border-2 border-[#F0C979] border-t-transparent rounded-full mx-auto mb-3" />
           <p className="text-sm font-medium">{t("common.loading")}</p>
         </div>
+      ) : loadError && !hasLoaded ? (
+        <div className="py-16 px-5 text-center fw-card space-y-3" role="alert">
+          <FiAlertCircle size={32} className="mx-auto text-[#F09B95]" />
+          <p className="text-[#F09B95] text-sm font-medium">
+            {t(
+              "daily_collection.load_failed",
+              "Failed to load daily collection sheet. Please check your connection and retry."
+            )}
+          </p>
+          <button
+            type="button"
+            onClick={() => loadSheet(selectedDate, true)}
+            className="fw-btn-secondary px-4 py-2 rounded-xl text-sm cursor-pointer"
+          >
+            {t("daily_collection.retry", "Retry")}
+          </button>
+        </div>
       ) : displayedCustomers.length === 0 ? (
-        <div className="py-20 text-center bg-[#111827] border border-slate-800 rounded-2xl">
-          <FiUser size={36} className="mx-auto text-slate-600 mb-3" />
-          <p className="text-slate-400 text-sm font-medium">
+        <div className="py-16 text-center fw-card">
+          <FiUser size={34} className="mx-auto text-[#92A5BD] mb-3 opacity-60" />
+          <p className="text-[#C1CCDC] text-sm font-medium">
             {search ? t("customers.no_customers") : t("daily_collection.empty_place")}
           </p>
         </div>
       ) : (
-        <div className="space-y-3">
-          {displayedCustomers.map((c) => {
-            const isPaid = (c.today_paid || 0) > 0;
-            const currentInputAmt = inputAmounts[c.customer_id] ?? (c.daily_installment || "");
-            const isSubmitting = submittingCid === c.customer_id;
-
+        <div className="space-y-4">
+          {routeGroups.map((group) => {
+            const grpPaid = group.items.filter((i) => (i.today_paid || 0) > 0).length;
             return (
-              <div
-                key={c.customer_id}
-                className={`rounded-2xl p-4 lg:p-4.5 border transition-all ${
-                  isPaid
-                    ? "bg-[#0b1b17] border-emerald-900/60 shadow-sm"
-                    : "bg-[#111827] border-slate-800/90 hover:border-slate-700"
-                }`}
-              >
-                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">
-                  {/* Left Column: ID, Name, Place, Balance, Yesterday info */}
-                  <div className="flex items-start gap-3 min-w-0">
-                    {/* Customer ID Badge */}
-                    <div
-                      className={`shrink-0 w-11 h-11 rounded-xl flex items-center justify-center font-bold text-sm border ${
-                        isPaid
-                          ? "bg-emerald-950 text-emerald-300 border-emerald-700/60"
-                          : "bg-slate-800 text-slate-200 border-slate-700"
-                      }`}
-                    >
-                      {c.customer_id}
-                    </div>
-
-                    <div className="min-w-0 flex-1">
-                      {/* Name & Place */}
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <button
-                          type="button"
-                          onClick={() => openCustomer(c.customer_id)}
-                          className="font-bold text-white text-base hover:text-emerald-400 transition text-left truncate"
-                          title={t("daily_collection.view_profile")}
-                        >
-                          {c.name}
-                        </button>
-                        {c.place_name && (
-                          <span className="text-[11px] px-2 py-0.5 rounded-md bg-slate-800 text-slate-400 font-medium">
-                            {c.place_name}
-                          </span>
-                        )}
-                        {c.place_session && (
-                          <span
-                            className={`text-[10px] px-1.5 py-0.5 rounded font-medium border ${
-                              c.place_session === "evening"
-                                ? "bg-amber-950/60 text-amber-300 border-amber-800/40"
-                                : "bg-sky-950/60 text-sky-300 border-sky-800/40"
-                            }`}
-                          >
-                            {c.place_session === "evening" ? "🌇 " + t("daily_collection.evening") : "🌅 " + t("daily_collection.morning")}
-                          </span>
-                        )}
-                        {c.type === "Furniture" && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-950 text-amber-300 font-semibold border border-amber-800/40">
-                            பர்னிச்சர்
-                          </span>
-                        )}
-                        {c.is_closed && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-950/80 text-rose-300 font-semibold border border-rose-800/50">
-                            🔒 {t("customers.closed")}
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Financial info: Balance, Daily Due, Yesterday */}
-                      <div className="flex items-center gap-3 lg:gap-5 mt-1.5 text-xs flex-wrap">
-                        {/* Current Outstanding Balance */}
-                        <span className="text-slate-300">
-                          {t("daily_collection.balance")}:{" "}
-                          <strong className="text-white font-semibold">
-                            ₹{(c.balance || 0).toLocaleString("en-IN")}
-                          </strong>
-                        </span>
-
-                        {/* Daily Installment */}
-                        {c.daily_installment > 0 && (
-                          <span className="text-slate-400">
-                            {t("daily_collection.daily_due")}:{" "}
-                            <strong className="text-slate-200 font-medium">
-                              ₹{c.daily_installment}
-                            </strong>
-                          </span>
-                        )}
-
-                        {/* Yesterday Payment Status */}
-                        {c.yesterday_paid > 0 ? (
-                          <span className="text-emerald-400 flex items-center gap-1 font-medium">
-                            <FiCheck size={13} />
-                            <span>நேற்று: ₹{c.yesterday_paid}</span>
-                          </span>
-                        ) : c.last_payment_date ? (
-                          <span className="text-slate-400">
-                            கடைசி: {c.last_payment_date} (₹{c.last_payment_amount})
-                          </span>
-                        ) : (
-                          <span className="text-amber-400/90 text-[11px]">
-                            ⚠️ {t("daily_collection.yesterday_not_paid")}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Right Column: Actions (Enter Amount, 1-Click Collect, Undo) */}
-                  <div className="shrink-0 flex items-center gap-2 self-end lg:self-auto">
-                    {isPaid ? (
-                      /* Already Collected State */
-                      <div className="flex items-center gap-2 bg-emerald-950/80 border border-emerald-700/60 rounded-xl px-3.5 py-2">
-                        <FiCheckCircle className="text-emerald-400 shrink-0" size={17} />
-                        <div className="text-left">
-                          <span className="text-xs font-bold text-emerald-300 block">
-                            ₹{c.today_paid} {t("daily_collection.paid_badge")}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleUndo(c)}
-                          disabled={isSubmitting}
-                          className="ml-2 text-slate-300 hover:text-red-400 active:text-red-400 text-xs flex items-center gap-1.5 transition px-2.5 py-1.5 hover:bg-red-950/40 active:bg-red-950/60 rounded-lg touch-manipulation active:scale-95"
-                          title={t("daily_collection.undo")}
-                        >
-                          <FiRotateCcw size={14} />
-                          <span className="text-[11px] font-semibold">{t("daily_collection.undo")}</span>
-                        </button>
-                      </div>
-                    ) : (
-                      /* Collection Entry State */
-                      <div className="flex items-center gap-2">
-                        {/* Amount Input */}
-                        <div className="relative w-24 sm:w-28">
-                          <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-slate-500 font-semibold">
-                            ₹
-                          </span>
-                          <input
-                            ref={(el) => (inputRefs.current[c.customer_id] = el)}
-                            type="number"
-                            value={currentInputAmt}
-                            onChange={(e) =>
-                              setInputAmounts((prev) => ({
-                                ...prev,
-                                [c.customer_id]: e.target.value,
-                              }))
-                            }
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") {
-                                handleCollect(c);
-                              }
-                            }}
-                            placeholder="0"
-                            className="w-full bg-[#0b101b] border border-slate-700 rounded-xl pl-6 pr-2 py-2 text-white font-bold text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 transition"
-                          />
-                        </div>
-
-                        {/* Primary 1-Click Collect Button */}
-                        <button
-                          type="button"
-                          disabled={isSubmitting}
-                          onClick={() => handleCollect(c)}
-                          className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-bold text-xs shadow-md shadow-emerald-950/40 transition flex items-center gap-1.5"
-                        >
-                          <FiCheck size={14} />
-                          <span>{t("daily_collection.collect_btn")}</span>
-                        </button>
-
-                        {/* Quick increment buttons (+50, +100) */}
-                        {c.daily_installment > 0 && (
-                          <div className="hidden sm:flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const newAmt = (Number(currentInputAmt) || 0) + 100;
-                                setInputAmounts((prev) => ({ ...prev, [c.customer_id]: String(newAmt) }));
-                              }}
-                              className="px-2 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium transition"
-                              title="+ ₹100"
-                            >
-                              +100
-                            </button>
-                          </div>
-                        )}
-                      </div>
+              <div key={group.key} className="rounded-t-[8px] rounded-b-[10px] overflow-hidden border border-[#2B3D52]">
+                {/* Fieldwork Route Header */}
+                <div className="px-3.5 py-2.5 flex items-center justify-between bg-[#223347] text-[11px] font-bold uppercase tracking-[0.12em] text-[#F5F7FA]">
+                  <span className="truncate">
+                    {group.name}
+                    {group.session === "evening" && (
+                      <span className="ml-2 text-[10px] text-[#F5C478] normal-case tracking-normal font-medium">
+                        🌇 {t("daily_collection.evening")}
+                      </span>
                     )}
-                  </div>
+                  </span>
+                  <small className="text-[11px] text-[#C1CCDC] font-semibold normal-case tracking-normal tabular-nums shrink-0">
+                    {grpPaid}/{group.items.length}
+                  </small>
+                </div>
+
+                {/* Customer Rows */}
+                <div className="divide-y divide-[#2B3D52] border-t border-[#2B3D52]">
+                  {group.items.map((c) => {
+                    const isPaid = (c.today_paid || 0) > 0;
+                    const currentInputAmt =
+                      inputAmounts[c.customer_id] ?? (c.daily_installment || "");
+                    const isSubmitting = submittingCid === c.customer_id;
+
+                    return (
+                      <div
+                        key={c.customer_id}
+                        className={`py-3.5 px-3.5 transition-colors ${
+                          isPaid ? "bg-[#142439]" : "bg-[#182434] hover:bg-[#1C2B3F]"
+                        }`}
+                      >
+                        <div className="grid grid-cols-[1fr_auto] md:grid-cols-[minmax(0,1.2fr)_minmax(110px,0.65fr)_auto] items-center gap-x-3 gap-y-2.5">
+                          {/* Person */}
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div
+                              className={`w-9 h-9 rounded-full shrink-0 grid place-items-center text-[11px] font-bold tabular-nums border ${
+                                isPaid
+                                  ? "bg-[#2D3A4A] text-[#92DDBA] border-[#40516A]"
+                                  : "bg-[#31465E] text-[#F2C981] border-[#40516A]/60"
+                              }`}
+                            >
+                              {c.customer_id}
+                            </div>
+
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <button
+                                  type="button"
+                                  onClick={() => openCustomer(c.customer_id)}
+                                  className="text-[14px] font-semibold text-[#F5F7FA] hover:text-[#F0C979] transition text-left truncate cursor-pointer"
+                                  title={t("daily_collection.view_profile")}
+                                >
+                                  {c.name}
+                                </button>
+                                {c.type === "Furniture" && (
+                                  <span className="text-[9px] px-1.5 py-0.5 rounded bg-[#352B1E] text-[#F5C478] font-semibold border border-[#635C40]/40">
+                                    பர்னிச்சர்
+                                  </span>
+                                )}
+                                {c.is_closed && (
+                                  <span className="text-[9px] px-1.5 py-0.5 rounded bg-[#3B2329] text-[#F09B95] font-semibold border border-[#F09B95]/30">
+                                    {t("customers.closed")}
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="text-[11px] text-[#92A5BD] mt-0.5 flex flex-wrap items-center gap-x-2">
+                                {c.daily_installment > 0 && (
+                                  <span className="tabular-nums">
+                                    Due ₹{c.daily_installment}
+                                  </span>
+                                )}
+                                {c.yesterday_paid > 0 ? (
+                                  <span className="text-[#92DDBA] tabular-nums">
+                                    நேற்று ₹{c.yesterday_paid}
+                                  </span>
+                                ) : c.last_payment_date ? (
+                                  <span className="tabular-nums">
+                                    Last: {c.last_payment_date} (₹{c.last_payment_amount})
+                                  </span>
+                                ) : (
+                                  <span className="text-[#F5C478]">
+                                    {t("daily_collection.yesterday_not_paid")}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Remaining Balance */}
+                          <div className="text-right md:text-left shrink-0">
+                            <b className="block text-[14px] font-semibold text-[#F5F7FA] tabular-nums">
+                              ₹{(c.balance || 0).toLocaleString("en-IN")}
+                            </b>
+                            <small className="block text-[10px] text-[#92A5BD]">
+                              {t("fieldwork.remaining", "Remaining")}
+                            </small>
+                          </div>
+
+                          {/* Record / Paid Action Area */}
+                          <div className="col-span-2 md:col-span-1 flex flex-col gap-1.5 md:items-end">
+                            {isPaid ? (
+                              <div className="flex items-center justify-between md:justify-end gap-2.5 bg-[#2D3A4A] border border-[#40516A] rounded-xl px-3 py-2 min-h-[44px]">
+                                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#92DDBA] tabular-nums">
+                                  <FiCheckCircle size={15} className="shrink-0" />
+                                  ₹{c.today_paid} {t("daily_collection.paid_badge")}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleUndo(c)}
+                                  disabled={isSubmitting || Boolean(loadError) || !hasLoaded}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#172536] hover:bg-[#3B2329] border border-[#40516A] hover:border-[#F09B95]/50 text-[#C1CCDC] hover:text-[#F09B95] text-[11px] font-semibold transition cursor-pointer touch-manipulation disabled:opacity-50 disabled:cursor-not-allowed"
+                                  title={t("daily_collection.undo")}
+                                >
+                                  <FiRotateCcw size={13} />
+                                  <span>{t("daily_collection.undo")}</span>
+                                </button>
+                              </div>
+                            ) : (
+                              <>
+                                <div className="flex items-center gap-1.5 w-full md:w-auto">
+                                  <div className="relative w-[96px] sm:w-[88px] shrink-0">
+                                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-[#92A5BD] font-semibold">
+                                      ₹
+                                    </span>
+                                    <input
+                                      ref={(el) => (inputRefs.current[c.customer_id] = el)}
+                                      type="number"
+                                      inputMode="numeric"
+                                      onWheel={(e) => e.target.blur()}
+                                      value={currentInputAmt}
+                                      onChange={(e) =>
+                                        setInputAmounts((prev) => ({
+                                          ...prev,
+                                          [c.customer_id]: e.target.value,
+                                        }))
+                                      }
+                                      onKeyDown={(e) => {
+                                        if (e.key === "Enter") {
+                                          handleCollect(c);
+                                        }
+                                      }}
+                                      placeholder="0"
+                                      className="w-full min-h-[44px] md:min-h-[38px] bg-[#203247] border border-[#40516A] rounded-[9px] pl-6 pr-2 text-center text-[#F5F7FA] font-bold text-[14px] tabular-nums focus:outline-none focus:border-[#F0C979]"
+                                    />
+                                  </div>
+
+                                  <button
+                                    type="button"
+                                    disabled={isSubmitting || Boolean(loadError) || !hasLoaded}
+                                    onClick={() => handleCollect(c)}
+                                    className="fw-btn-gold flex-1 md:flex-initial min-h-[44px] md:min-h-[38px] px-3.5 rounded-[10px] text-[12px] font-bold whitespace-nowrap inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                                  >
+                                    <FiCheck size={14} />
+                                    <span>{t("daily_collection.collect_btn")}</span>
+                                  </button>
+                                </div>
+
+                                {/* Quick Amount Presets */}
+                                <div className="grid grid-cols-5 md:flex md:justify-end gap-1">
+                                  {[50, 100, 150, 200].map((preset) => (
+                                    <button
+                                      key={preset}
+                                      type="button"
+                                      onClick={() =>
+                                        setInputAmounts((prev) => ({
+                                          ...prev,
+                                          [c.customer_id]: String(preset),
+                                        }))
+                                      }
+                                      className="min-h-[34px] md:min-h-[26px] md:px-2 rounded-[7px] bg-[#223347] hover:bg-[#2D3A4A] border border-[#2B3D52] hover:border-[#635C40] text-[#C1CCDC] text-[10px] font-semibold tabular-nums transition cursor-pointer"
+                                    >
+                                      {preset}
+                                    </button>
+                                  ))}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const newAmt = (Number(currentInputAmt) || 0) + 100;
+                                      setInputAmounts((prev) => ({
+                                        ...prev,
+                                        [c.customer_id]: String(newAmt),
+                                      }));
+                                    }}
+                                    className="min-h-[34px] md:min-h-[26px] md:px-2 rounded-[7px] bg-[#223347] hover:bg-[#2D3A4A] border border-[#40516A] text-[#F0C979] text-[10px] font-bold tabular-nums transition cursor-pointer"
+                                    title="+ ₹100"
+                                  >
+                                    +100
+                                  </button>
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             );

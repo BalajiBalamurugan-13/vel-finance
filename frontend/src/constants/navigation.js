@@ -8,6 +8,7 @@ import {
   FiBarChart2,
   FiClipboard,
   FiMapPin,
+  FiAlertTriangle,
 } from "react-icons/fi";
 
 const navigation = [
@@ -40,6 +41,12 @@ const navigation = [
     name: "Collection Sheet",
     path: "/collection-sheet",
     icon: FiClipboard,
+  },
+  {
+    key: "loan_risk",
+    name: "Loan Risk & Overdue",
+    path: "/loan-risk",
+    icon: FiAlertTriangle,
   },
   {
     key: "expenses",

@@ -1,34 +1,27 @@
 function ExpenseCard({ expense }) {
-return (
+  return (
     <div
-        className="grid gap-2 items-center border-b border-slate-700 py-3"
-        style={{ gridTemplateColumns: "50px 1fr 85px 70px" }}
+      className="grid gap-2 items-center border-b border-[#2B3D52] py-3 text-sm"
+      style={{ gridTemplateColumns: "50px 1fr 78px 80px" }}
     >
+      <div className="text-[#C1CCDC] tabular-nums">{expense.id}</div>
 
-        <div className="text-slate-300">
-            {expense.id}
-        </div>
+      <div className="font-semibold text-[#F5F7FA] truncate" title={expense.note}>
+        {expense.note}
+      </div>
 
-        <div
-            className="font-semibold text-white truncate"
-            title={expense.note}
-        >
-            {expense.note}
-        </div>
+      <div className="text-[#92A5BD] text-xs tabular-nums">
+        {new Date(expense.created_at).toLocaleTimeString([], {
+          hour: "2-digit",
+          minute: "2-digit",
+        })}
+      </div>
 
-        <div className="text-slate-400 text-sm">
-            {new Date(expense.created_at).toLocaleTimeString([], {
-                hour: "2-digit",
-                minute: "2-digit",
-            })}
-        </div>
-
-        <div className="text-right text-red-400 font-bold">
-            ₹{expense.amount}
-        </div>
-
+      <div className="text-right text-[#F5C478] font-semibold tabular-nums">
+        ₹{expense.amount}
+      </div>
     </div>
-);
+  );
 }
 
 export default ExpenseCard;
